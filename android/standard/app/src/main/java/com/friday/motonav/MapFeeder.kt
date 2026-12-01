@@ -56,7 +56,7 @@ object MapFeeder {
     const val THEME_SAT = 10
     const val THEME_DRAGON = MapStylePolicy.DRAGON_RADAR
     fun routeOnly() = !MapStylePolicy.usesBasemap(theme)
-    val THEME_ORDER = listOf(1, 0, 5, THEME_DRAGON, 2, 3, 4, 6, 7, 8, 9, THEME_SAT)   // 12 styles
+    val THEME_ORDER = listOf(1, 2, 0, THEME_DRAGON, 3, 4, 6, 7, 8, 9, THEME_SAT, 5)   // 12 styles，极简黑白排最后
     @Volatile var curve = false                                  // v5.9 弯道急缓上色
         private set
     private const val SAT_HALF = 700.0                           // v5.9 卫星图地图块半边长（米）
@@ -473,20 +473,17 @@ object MapFeeder {
         }
         val x = f.x(lng); val y = f.y(lat)
         poseX = x; poseY = y; poseKmh = kmh; havePose = true
-        // Prefer the course between two GPS fixes while moving. AMap 11.x's
-        // loc.bearing can follow the phone's physical orientation (flipping
-        // 180° when it is put in a pocket upside down), while the GPS track
-        // does not. Only fall back to loc.bearing when stopped/too close.
-        val course = courseBetween(lastFixLat, lastFixLng, lat, lng)
-        val validBearing = bearing.isFinite() && bearing >= 0f && !(bearing == 0f && kmh >= 4)
-        val hdg = when {
-            kmh >= 4 && course.isFinite() -> course.also { lastBearing = it }
-            validBearing && lastBearing == null -> bearing
-            lastBearing != null -> lastBearing!!
-            else -> if (bearing.isFinite() && bearing >= 0f) bearing else 0f
-        }
+        // 传入的 bearing 已经过调用方决策（路线切线 > GPS 航迹 > 上次方向），这里直接采用。
+        // 旧代码在这里又用本文件的两点航迹算一遍并覆盖，把路线切线冲掉了 ——
+        // 结果圆屏 #p 的 hd 只能在 GPS 抖动的航迹和残留值之间跳。
+        val hdg = if (bearing.isFinite() && bearing >= 0f) bearing else (lastBearing ?: 0f)
+        if (kmh >= 4) lastBearing = hdg
         lastFixLat = lat; lastFixLng = lng
         BleLink.send("#p,${f.id},${(x * 10).roundToInt()},${(y * 10).roundToInt()},${hdg.roundToInt()},$kmh")
+        // 把这次的真实车头方向交给罗盘做锚点：没有 #p 时（室内/没开导航/丢星）
+        // 板子只能靠 #A/#C，而它们报的是「锚点方向 + 手机转过的角度」，
+        // 磁偏角、安装角、室内磁干扰都不参与。静止时内部不会重锚。
+        CompassFeeder.onPose(hdg, kmh)
         if (ghostCoords != null && ghostBytes == null) encodeGhost()     // v4.5 有坐标系了，原路线可以发了
         if (!enabled) return
 
@@ -509,10 +506,10 @@ object MapFeeder {
         val wanted=target
         val needs=if (wanted!=null) !haveChunk || chunkType!=TYPE_RASTER ||
             kotlin.math.abs(wanted.x-chunkCx)>1 || kotlin.math.abs(wanted.y-chunkCy)>1
-            else !haveChunk || MapCoveragePolicy.shouldRefresh(x-cx,y-cy,bearing,kmh,sat,basePreparationSeconds(),half)
+            else !haveChunk || MapCoveragePolicy.shouldRefresh(x-cx,y-cy,hdg,kmh,sat,basePreparationSeconds(),half)
         // 已发出的普通图必须完整确认；下载后续地图不能冲掉正在传输的数据。
         if (!fetching && (!haveChunk || chunkAcked) && needs && (lastFetchFail==0L || now()-lastFetchFail>5000)) {
-            val a=Math.toRadians(bearing.toDouble())
+            val a=Math.toRadians(hdg.toDouble())
             val ahead=if (kmh>5) (if (satMode()) SAT_AHEAD else AHEAD) else 0.0
             fetchChunk(f,wanted?.x ?: (x+sin(a)*ahead),wanted?.y ?: (y+cos(a)*ahead),wanted)
         }

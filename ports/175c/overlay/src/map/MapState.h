@@ -86,7 +86,7 @@ struct Bulk {
   int id; uint32_t total; uint16_t parts; uint16_t got; bool done;
   uint8_t mask[512];        // 每片一位，最多 4096 片
 };
-Bulk bulks[6];              // 1 地图块, 2 路线, 3 图片地图, 4 原路线, 5 ADS-B 飞机帧
+Bulk bulks[8];              // 1 地图块, 2 路线, 3 图片地图, 4 原路线, 5 ADS-B 飞机帧, 7 路口放大图
 #define PLANE_BULK_MAX 768  // 6 B header + 30 aircraft * 20 B
 
 // ---- v4.4 原路线（导入的高德分享路线）：导航时画成一条淡色细线，走错路时能看到原来该走哪 ----
@@ -159,6 +159,11 @@ unsigned long posAt = 0;
 int cmpHdg = -1;
 float cmpKmh = 0;
 unsigned long cmpAt = 0;
+// 地图专用的方向（#A）：手机给的「锚点车头方向 + 陀螺转过的角度」。
+// 它已经是车头方向的绝对值，磁偏角/安装角/磁干扰都不参与，所以和 #p 的量纲一致，
+// 可以直接顶替 hPred。和 cmpHdg（罗盘页的磁方位角）分开，互不影响。
+int mapHdg = -1;
+unsigned long mapHdgAt = 0;
 float viewHdg = 0, viewScale = 0.7f;
 float corrX = 0, corrY = 0;          // v2.6 位置偏差（米），逐渐减小到 0
 unsigned long corrAt = 0;

@@ -21,6 +21,9 @@ float leanLongitudinal = 0;
 float leanMaxG = 0;
 float leanMaxL = 0, leanMaxR = 0;
 float gyroX = 0, gyroY = 0, gyroZ = 0;
+// 供航向融合复用：leanRead 每次读到的新样本（避免为融合再走一遍 I2C）
+float imuAx = 0, imuAy = 0, imuAz = 0;
+uint32_t imuSeq = 0;
 uint32_t leanCalibUntil = 0;
 
 #define LEAN_COLOR_SAFE   0x4ECB
@@ -64,6 +67,8 @@ void leanRead() {
   float ay = accel.mps2.y / 9.80665f;
   float az = accel.mps2.z / 9.80665f;
   gyroX = gyro.dps.x; gyroY = gyro.dps.y; gyroZ = gyro.dps.z;
+  imuAx = accel.mps2.x; imuAy = accel.mps2.y; imuAz = accel.mps2.z;
+  imuSeq++;                                            // 标记有新样本，航向融合按它取数
   // Screen frame for wrist raise/lower: x right, y toward 12 o'clock, z out.
   // settingsAutoRotTick() already uses (-ax) as screen-up on this panel.
   wristFeed(ay, -ax, az, millis(), !screenDark);

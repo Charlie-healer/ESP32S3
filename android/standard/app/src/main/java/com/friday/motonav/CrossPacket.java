@@ -9,10 +9,11 @@ import java.util.zip.Deflater;
  * - 提取 16 色 RGB565 调色板
  * - 4-bit 像素索引 RLE 压缩
  * - Deflate 二次压缩
- * - 输出符合 BLE 大块数据传输通道（TYPE_CROSS = 5）的极简二进制包（通常仅 1~2.5 KB）。
+ * - 输出符合 BLE 大块数据传输通道（TYPE_CROSS = 7）的极简二进制包（通常仅 1~2.5 KB）。
+ * - 类型 5 已被 ADS-B 飞机帧占用，这里必须避开，否则固件会当成飞机帧解析失败。
  */
 public final class CrossPacket {
-    public static final int TYPE_CROSS = 5;
+    public static final int TYPE_CROSS = 7;
     public static final int FLAG_PALETTE = 0x8000;
     public static final int FLAG_DEFLATE = 0x2000;
 

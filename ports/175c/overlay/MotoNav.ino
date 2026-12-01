@@ -36,6 +36,7 @@
 #include "src/toys/ToyMode.h"
 #include "src/pages/WeatherPage.h"
 #include "src/pages/PageNavigation.h"
+#include "src/map/CrossOverlay.h"
 #include "src/map/VectorMapReceiver.h"
 #include "src/map/RasterDecoder.h"
 #include "src/display/RowWorker.h"
@@ -433,6 +434,17 @@ void loop() {
   if(lightShown!=showLight)Serial.printf("TL OVERLAY visible=%d inNav=%d at=%lu valid=%d conn=%d page=%d sliding=%d pair=%d call=%d fx=%d stale=%d\n",
     showLight,inNav,lightNow,trafficLightLab.valid(lightNow),conn,page,sliding,pairOn,callOn,fxOn,staleShown);
   lightShown=showLight;
+
+  // 路口放大图小窗：叠加在地图右下角，过路口后手机发 #X,0 收起
+  const bool showCrossWin = crossValid && crossShow && conn && page == 0 && !sliding && !pairOn && !callOn && !fxOn && !staleShown;
+  static bool crossWinOn = false;
+  if (showCrossWin) drawCrossOverlay();
+  if (crossWinOn != showCrossWin) {
+    if (inNav) navDirty = true;
+    else if (page == 2) musicDirty = true;
+    else if (page == 1) wxDirty = true;
+  }
+  crossWinOn = showCrossWin;
 
   // 6. 有变化才把画布推到屏幕（小地图帧异步推送，其他画面同步推送）
   if (needFlush && !sliding) {

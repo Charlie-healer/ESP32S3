@@ -33,8 +33,8 @@ uint32_t autoRotAt = 0;
 // CallWatcher SET_THEME handler: 0 VICE -> app theme 1, 1 ORIG -> 0,
 // 2 BW -> 5, 3 RADAR -> 8, 5 GTA5 -> 2. DRAGON(11) stays phone-picker only,
 // and raw 4 remains reserved for it so older/newer sides stay compatible.
-static const int THEME_CYCLE[] = {0, 1, 5, 2, 3};
-static const char *THEME_CYCLE_NAME[] = {"VICE", "ORIG", "GTA5", "BW", "RADAR"};
+static const int THEME_CYCLE[] = {0, 1, 5, 3, 2};
+static const char *THEME_CYCLE_NAME[] = {"VICE", "ORIG", "GTA5", "RADAR", "BW"};
 static const int THEME_CYCLE_N = (int)(sizeof(THEME_CYCLE) / sizeof(THEME_CYCLE[0]));
 
 static const char *themeName(int idx) {

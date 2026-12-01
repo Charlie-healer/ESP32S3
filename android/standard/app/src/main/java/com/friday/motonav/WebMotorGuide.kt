@@ -58,8 +58,10 @@ object WebMotorGuide {
         NaviBridge.prepareWebMotorNavigation()
         generation++
         route = chosen; tracker = chosen.tracker(); active = true; arrived = false
+        RouteSnap.clear(); RouteSnap.setRoute(chosen.points)   // 车头朝向只认路线匹配，和手机姿态无关
         simulation = emulate; paused = false; simProgress = 0.0; lastSimAt = 0
         lat = Double.NaN; lng = Double.NaN; hasFix = false; progress = 0.0
+        CourseHeading.reset()
         speed = 0; tripM = 0.0; tripMax = 0; lastLat = Double.NaN; lastLng = Double.NaN
         startedAt = SystemClock.elapsedRealtime(); lastFixAt = startedAt; lastFixStamp = 0L
         remaining = chosen.distance; remainingS = chosen.seconds
@@ -124,7 +126,18 @@ object WebMotorGuide {
         val track = tracker ?: return
         val result = track.update(la,lo,accuracy,mps,SystemClock.elapsedRealtime())
         if (result == null) { status = "定位精度不足或位置跳变，等待有效定位"; return }
-        lat=la; lng=lo; bearing=heading; lastFixAt=SystemClock.elapsedRealtime(); hasFix=true
+        lat=la; lng=lo; lastFixAt=SystemClock.elapsedRealtime(); hasFix=true
+        // 朝向：只认路线吸附（和高德 App 车标同源），前视预瞄让箭头提前摆向出弯方向；
+        // 偏航时才退回 GPS 航迹（门槛 5 km/h，骑行低速也能用），再不行保持上一次方向。
+        // 高德 11.x 的 fix.bearing 是**设备朝向**，手机怎么摆就报哪个方向，不能用。
+        val course = if (simulation) null else CourseHeading.update(la, lo, mps)
+        val snap = if (simulation) null else RouteSnap.fit(la, lo, mps)
+        bearing = when {
+            simulation && heading.isFinite() -> heading      // 模拟轨迹自带真实航向
+            snap != null -> snap.heading                     // 在路线上：取前视路段方向
+            course != null && mps >= 1.4 -> course           // 约 5 km/h 以上的 GPS 航迹
+            else -> CourseHeading.lastOrNull() ?: bearing    // 起步/等灯：保持上一次方向
+        }
         speed=(mps*3.6).roundToInt().coerceIn(0,250); tripMax=maxOf(tripMax,speed)
         if (!lastLat.isNaN()) {
             val d=MotorTrack.distance(lastLat,lastLng,la,lo)
@@ -133,7 +146,7 @@ object WebMotorGuide {
         lastLat=la; lastLng=lo; progress=result.progress
         if (!simulation) RideRecorder.onFix(la,lo,wall,System.currentTimeMillis(),accuracy,speed.toDouble())
         Brightness.updateLocation(la,lo)
-        MapFeeder.onLocation(la,lo,heading,speed)
+        MapFeeder.onLocation(la,lo,bearing,speed)
         val r=route ?: return
         if (routeSent!=r.key && MapFeeder.onRoute(r.key,r.points)) routeSent=r.key
         val stepIndex=r.steps.indexOfFirst { track.cum[it.endIndex] > result.progress + 2 }.let { if (it<0) r.steps.lastIndex else it }
@@ -232,6 +245,7 @@ object WebMotorGuide {
         runCatching { location?.stopLocation(); location?.onDestroy() }; location=null
         if (hadSession) RideRecorder.stop()
         route=null; tracker=null; status="网页导航已退出"
+        RouteSnap.clear()
         if (hadSession && sendCancel) { BleLink.send("#y,0"); BleLink.send("#x,0"); BleLink.send("C") }
     }
 }

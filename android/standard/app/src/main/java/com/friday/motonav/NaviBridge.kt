@@ -128,7 +128,22 @@ object NaviBridge {
     private var camMinDist = Int.MAX_VALUE
     private var myLat = Double.NaN
     private var myLng = Double.NaN
-    private var lastBearingLogAt = 0L
+    /**
+     * GPS 航迹兜底的最低车速（km/h）。
+     * 原来是 8，但摩托车常在 5~8 km/h 挪车/跟车/爬坡，门槛太高会长时间拿不到方向，
+     * 整段都在吃"上次值"，转弯就明显滞后。降到 5，抗噪交给 CourseHeading 的分档基线。
+     */
+    private val COURSE_MIN_KMH = 5
+    /** 上一次真正可用的车头朝向：起步/冷启动那一两秒先沿用它，别把箭头打回正北 */
+    private var lastGoodBearing = 0f
+    /**
+     * 连续几次发现「自己算的路线切线」和 SDK 的 roadBearing 相差 >120°。
+     * 可能是折线投影到了对向车道/平行辅路，这时改信 SDK。
+     */
+    private var snapSuspect = 0
+    /** 路口放大图去重：上一次推给圆屏的那张图的指纹 / 时间 */
+    private var lastCrossFingerprint = ""
+    private var lastCrossAt = 0L
     private var newLaneApi = false
     private var lastLaneMsg = ""
     private var lastRoadText = ""
@@ -188,6 +203,9 @@ object NaviBridge {
             return null
         }
         MapFeeder.onNaviStart()
+        CourseHeading.reset()          // 每次导航重新学方向，避免沿用上一段路的朝向
+        RouteSnap.clear()              // 旧路线作废，等 onCalculateRouteSuccess 后重新装载
+        snapSuspect = 0
         usingComponent = false
         return navi
     }
@@ -374,6 +392,8 @@ object NaviBridge {
                         if (cl != null && cl.size >= 2) {
                             val pts = cl.map { doubleArrayOf(it.latitude, it.longitude) }
                             activeRoutePoints = pts
+                            RouteSnap.setRoute(pts)                              // 朝向用路线切线
+                            snapSuspect = 0                                      // 新路线：交叉校验重新计
                             if (MapFeeder.onRoute(pk, pts, routeLights())) {
                                 lastRouteKey = pk
                                 lastTrafficAt = 0L; pushTraffic()                  // v4.9 新路线：路况也重新发
@@ -627,24 +647,52 @@ object NaviBridge {
             if (cruising) cruiseIdle.onFix(receivedAt, fixStamp, idleSpeed, idleLat, idleLng, idleAccuracy)
             RideRecorder.onFix(idleLat,idleLng,fixStamp,receivedWall,idleAccuracy,idleSpeed)
             if (c != null) {
-                val prevLat = myLat; val prevLng = myLng
-                myLat = c.latitude; myLng = c.longitude
+                myLat = c.latitude; myLng = c.longitude                           // 电子眼距离跟踪要用
                 if (active) addTrip(c.latitude, c.longitude, kmh)                 // v7.9
                 ShareGuide.onLocation(c.latitude, c.longitude)                    // v4.5
-                // AMap 11.x sometimes reports bearing=0 while moving. Fall back
-                // to the course between the previous and current fix so the
-                // round map keeps rotating heading-up.
-                var bearing = loc.bearing
-                if (!bearing.isFinite() || bearing < 0f || (bearing == 0f && kmh >= 4)) {
-                    val fallback = courseBetween(prevLat, prevLng, c.latitude, c.longitude)
-                    if (fallback.isFinite()) bearing = fallback
+                // 朝向完全按高德 App 那套：只认「车在路线的第几米」，不碰手机姿态。
+                //   0. SDK 的 roadBearing（道路方向）：11.x 的 AMapNaviLocation 里有
+                //      bearing 和 roadBearing 两个字段，原版用的是前者 —— 那是「定位方向」，
+                //      低速时会退化成设备朝向，所以手机一摆就歪。roadBearing 才是 SDK
+                //      自己做 map matching 出来的路段方向，跟手机姿态无关。它就是我们的底座。
+                //   1. 路线吸附（RouteSnap）：在我们自己那份折线上算**前视**方向，
+                //      距离随车速增长，所以箭头在入弯前就摆向出弯方向（超前半拍）。
+                //      只有在它和 roadBearing 不打架时才采信（见下面的交叉校验）。
+                //   2. GPS 航迹（CourseHeading）：偏航或还没上路线时兜底。
+                //      门槛 5 km/h，低速抗噪交给它内部的分档基线（<5 km/h 要 12 m）。
+                //   3. 上次的有效方向：起步那一两秒不要归零重来。
+                // 绝对不能用的：AMap 11.x 的 loc.bearing，那是**定位/设备朝向**；
+                // 也不用陀螺仪/native ROTATION_VECTOR 去猜——那正是"跟着手机摆放偏"的根源。
+                val mps = loc.speed.toDouble()
+                // roadBearing 的两个坑：
+                //   a) 未匹配/未初始化时是 -1（个别版本给 0），0 是正北 —— 直接采信会把箭头
+                //      打到正北，所以要求 > 0；
+                //   b) 偏航之后它可能还停在最后一条匹配到的 link 上，不会立刻失效。
+                //      所以必须配合 isMatchNaviPath() 一起判断，否则离开路线后箭头会一直
+                //      指着刚才那条路。两者都满足才认这个字段。
+                val roadB = loc.roadBearing
+                val roadOk = loc.isMatchNaviPath && roadB.isFinite() &&
+                    roadB > 0f && roadB < 360f
+                val course = CourseHeading.update(c.latitude, c.longitude, mps)
+                val snap = RouteSnap.fit(c.latitude, c.longitude, mps)
+                // 交叉校验：折线抽稀、并行辅路、回头路都可能让我们的投影跳到对向车道，
+                // 那一瞬间方向会差 ~180°。连续两次差 >120° 就认 SDK 的 roadBearing。
+                if (snap != null && roadOk) {
+                    var d = (snap.heading - roadB) % 360f
+                    if (d > 180f) d -= 360f
+                    if (d < -180f) d += 360f
+                    snapSuspect = if (Math.abs(d) > 120f) (snapSuspect + 1).coerceAtMost(9) else 0
+                } else {
+                    snapSuspect = 0
                 }
-                val logAt = SystemClock.elapsedRealtime()
-                if (kmh >= 4 && logAt - lastBearingLogAt >= 5000) {
-                    lastBearingLogAt = logAt
-                    android.util.Log.i("MotoNavBearing",
-                        "raw=${loc.bearing} use=$bearing kmh=$kmh prev=${prevLat.isFinite()}")
+                val trustSnap = snap != null && !(roadOk && snapSuspect >= 2)
+                val bearing = when {
+                    trustSnap -> snap!!.heading
+                    roadOk -> roadB                              // SDK 的道路方向（和原版同源）
+                    course != null && kmh >= COURSE_MIN_KMH -> course
+                    else -> CourseHeading.lastOrNull() ?: lastGoodBearing
                 }
+                lastGoodBearing = bearing
                 MapFeeder.onLocation(c.latitude, c.longitude, bearing, kmh)       // v2.0 小地图
             }
             val m = "#v,$kmh"
@@ -828,8 +876,30 @@ object NaviBridge {
         if (bmp != null) {
             uiCrossBitmap = bmp
             handler.post { onCrossUpdate?.invoke(bmp) }
-            CrossFeeder.sendCross(bmp)
+            // 高德在接近路口时会连续回调同一张图（甚至每次都是新 Bitmap 实例），
+            // 不去重会每秒推十几 KB 上去，把地图块和路线的 BLE 带宽挤掉。
+            // 用几个采样点的颜色当指纹：图没变就不重发；超过 8 秒强制重发一次兜底。
+            val fp = crossFingerprint(bmp)
+            val nowAt = SystemClock.elapsedRealtime()
+            if (fp != lastCrossFingerprint || nowAt - lastCrossAt > 8000) {
+                lastCrossFingerprint = fp
+                lastCrossAt = nowAt
+                CrossFeeder.sendCross(bmp)
+            }
         }
+    }
+
+    /** 放大图的廉价指纹：尺寸 + 三个采样点的颜色，足够区分"换了个路口"和"同一张又回调一次" */
+    private fun crossFingerprint(bmp: Bitmap): String {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 4 || h < 4) return "$w x $h"
+        val sb = StringBuilder(24)
+        sb.append(w).append('x').append(h)
+        sb.append(':').append(bmp.getPixel(w / 4, h / 2))
+        sb.append(':').append(bmp.getPixel(w / 2, h / 4))
+        sb.append(':').append(bmp.getPixel(w * 3 / 4, h / 2))
+        return sb.toString()
     }
 
     private fun onCrossHide() {
@@ -838,6 +908,7 @@ object NaviBridge {
             handler.post { onCrossUpdate?.invoke(null) }
             CrossFeeder.hideCross()
         }
+        lastCrossFingerprint = ""       // 过路口：下一个路口即使图长得一样也要重发
     }
 
     private fun onLaneHide() {

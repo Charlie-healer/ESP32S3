@@ -159,13 +159,39 @@ void handleText(const String &m) {
     navDirty = true;
     return;
   }
-  if (m.startsWith("#C,")) {                             // compass while page 3 is open
+  if (m.startsWith("#A,")) {                             // 地图方向（手机：#p 锚点 + 陀螺转动）
     int h = -1;
     float k = 0;
     if (sscanf(m.c_str() + 3, "%d,%f", &h, &k) >= 1) {
-      cmpHdg = ((h % 360) + 360) % 360;
-      cmpKmh = (k >= 0 && k < 400) ? k : 0;
-      cmpAt = millis();
+      if (h < 0) {                                       // 手机还没锚点（没收到过 #p）
+        mapHdg = -1;
+        mapHdgAt = 0;
+      } else {
+        mapHdg = ((h % 360) + 360) % 360;
+        mapHdgAt = millis();
+      }
+      if (inNav) navDirty = true;
+#if DIR_SERIAL_DEBUG
+      static uint32_t adbgN = 0;
+      if ((++adbgN % 50) == 0) Serial.printf("AMP n=%u h=%d\n", (unsigned)adbgN, mapHdg);
+#endif
+    }
+    return;
+  }
+  if (m.startsWith("#C,")) {                             // 罗盘页的磁方位角
+    int h = -1;
+    float k = 0;
+    if (sscanf(m.c_str() + 3, "%d,%f", &h, &k) >= 1) {
+      // 手机还没算出方向时发 -1。这里以前直接 (h%360+360)%360，把 -1 折成了 359°，
+      // 等于告诉固件「车头朝北」—— 箭头会莫名其妙钉在正北，正是"方向不对"的一种。
+      if (h < 0) {
+        cmpHdg = -1;
+        cmpAt = 0;
+      } else {
+        cmpHdg = ((h % 360) + 360) % 360;
+        cmpKmh = (k >= 0 && k < 400) ? k : 0;
+        cmpAt = millis();
+      }
       if (page == 3) needFlush = true;
     }
     return;
@@ -194,6 +220,7 @@ void handleText(const String &m) {
         else { corrX = corrY = 0; corrAt = 0; }
       }
       posFrame = fr; posX = xd / 10.0f; posY = yd / 10.0f; posHdg = hd; posKmh = kmh; posAt = nowMs;
+      // 方向不再进融合层：MapFrame 直接拿 posHdg + hdgRate 外推（原版做法）。
       hdgRate = hdgRate * 0.3f + newRate * 0.7f;          // v6.7 稍微平滑一下，GPS 朝向偶尔抖一下不至于乱转
       if (inNav) navDirty = true;
     }
@@ -408,6 +435,12 @@ void handleText(const String &m) {
   if (m.startsWith("#h")) {                              // v5.0 更快路线：省几分钟；只有 #h 表示收起
     if (m.length() > 3) { fasterMin = m.substring(3).toInt(); fasterAt = max(1UL, millis()); } else fasterAt = 0;
     navDirty = true; return;
+  }
+  if (m.startsWith("#X,")) {                             // 路口放大图小窗："#X,1" 显示 / "#X,0" 收起
+    if (m.substring(3).toInt() != 0) { crossWant = true; crossShow = crossValid; }
+    else clearCross(false);
+    navDirty = true;
+    return;
   }
   if (m.startsWith("#x,")) { gpsWeak = m.substring(3).toInt() != 0; navDirty = true; return; }   // v5.0 GPS 信号弱
   if (m.startsWith("#u")) {                              // v5.0 路况：起,止,状态,...；只有 #u 表示清空

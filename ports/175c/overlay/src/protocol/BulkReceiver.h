@@ -8,7 +8,7 @@ void handleBulk(const uint8_t *d, int n) {
   int parts = d[3] | (d[4] << 8), seq = d[5] | (d[6] << 8);
   uint32_t total = (uint32_t)rd32(d + 7), off = (uint32_t)rd32(d + 11);
   if (type == 6) { handleCoverBulk(d, n); return; }
-  if (type < 1 || type > 5) return;
+  if (type < 1 || type > 7) return;
   Bulk &b = bulks[type];
   if (!b.buf || total == 0 || total > b.cap || parts == 0 || parts > 4096 || seq >= parts) return;
   if (id != b.id || total != b.total || parts != b.parts) {     // 新的一份：从头开始收
@@ -39,6 +39,13 @@ void handleBulk(const uint8_t *d, int n) {
         pendingAck = "N," + String(type) + "," + String(id);
         return;
       }
+    } else if (type == 7) {
+      if (!parseCross(b.buf, total)) {                 // 高德路口放大图小窗
+        b.done = false; b.got = 0; memset(b.mask, 0, sizeof(b.mask));
+        pendingAck = "N," + String(type) + "," + String(id);
+        return;
+      }
+      navDirty = true;
     } else {
       if (!parseRaster(b.buf,total)) {
         // 没有成功解码就不回“已确认”，通知手机回退全量重发。

@@ -1,6 +1,6 @@
 #pragma once
 // 版本、诊断选项及路口灯状态，保持原先位于 Arduino.h 之前的顺序。
-#define FW_VERSION "v7.12.11-175c.1"
+#define FW_VERSION "v7.14-175c.1"
 #include "../../TrafficLightLab.h"
 TrafficLightLab trafficLightLab;
 TrafficLightFrame trafficLightFrame;
@@ -10,6 +10,11 @@ uint32_t trafficLightPreviewUntil=0;
 
 // 调试时想在串口监视器里看到每条收到的文字指令，把 0 改成 1
 #define DEBUG_SERIAL 0
+
+// 地图朝向排查用：1 时每 1.5 秒打印一行
+//   MAP src=.. hdg=.. view=.. hPred=.. a=.. kmh=.. move=.. poseAge=.. aAge=..
+// src=0 运动用 #p、src=1 罗盘 #A、src=2 兜底。平时关掉，不给串口添噪声。
+#define DIR_SERIAL_DEBUG 0
 
 // 导航中超过这么久没收到任何消息（含心跳），就提示数据中断
 #define STALE_MS 6000

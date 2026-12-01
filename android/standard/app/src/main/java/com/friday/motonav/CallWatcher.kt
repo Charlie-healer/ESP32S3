@@ -147,8 +147,12 @@ object CallWatcher {
                 "R" -> p.getOrNull(3)?.toIntOrNull()?.let { RadarFeeder.setRange(it) }
             }
             "C" -> when (p.getOrNull(2)) {                           // round-screen compass page
-                "1" -> ctx?.let { CompassFeeder.start(it) }
-                "0" -> CompassFeeder.stop()
+                "1" -> {
+                    ctx?.let { CompassFeeder.start(it) }
+                    CompassFeeder.compassPage = true
+                }
+                // 只关掉罗盘页的 #C；#A（地图方向）照旧发，前台一直需要
+                "0" -> CompassFeeder.compassPage = false
             }
         }
     }

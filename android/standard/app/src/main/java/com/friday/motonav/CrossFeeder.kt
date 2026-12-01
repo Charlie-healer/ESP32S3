@@ -9,8 +9,8 @@ import java.util.concurrent.Executors
  * 负责复杂路口放大图的缩放、转码与 BLE 推送管理。
  */
 object CrossFeeder {
-    private const val TARGET_MAX_W = 256
-    private const val TARGET_MAX_H = 160
+    private const val TARGET_MAX_W = 150
+    private const val TARGET_MAX_H = 96
 
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())

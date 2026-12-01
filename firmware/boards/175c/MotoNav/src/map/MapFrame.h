@@ -2,6 +2,10 @@
 // 地图帧组合及帧率统计。由 MotoNav.ino 按依赖顺序包含，仅编译一次。
 // v5.8 分步计时（微秒累计，每 2 秒发一次）
 #define PROF_N 11
+// v7.14 方向切换门槛：低于这个车速按"静止"处理，箭头跟手机罗盘（#A）；
+// 达到就交回 #p 的路线前视切线（原版做法）。骑行起步 5 km/h 以内还在挪车/等灯，
+// 这时高德的道路方向是定死的，只有罗盘会随车把动。
+#define MAP_MOVE_KMH 5
 uint32_t profAcc[PROF_N];
 uint32_t profT = 0;
 static inline void profMark(int i) { uint32_t n = micros(); profAcc[i] += n - profT; profT = n; }
@@ -10,13 +14,36 @@ void drawMapFrame() {
   unsigned long t = millis();
   lastMapDraw = t;
   frameIsMap = true;
-  // Restore the original 175 map heading: use the phone #p course directly
-  // (with predictPose's short-term turn prediction). The HeadingFusion port
-  // is intentionally not used here; its gyro integration/sign could rotate
-  // the map/route away from the phone's navigation arrow.
+  // 航向来源：手机给什么板子就画什么（= 原版 MotoNav 的做法）。
+  //   posHdg 是手机每次 #p 送来的方向（现在是路线前视切线，入弯前就摆好），
+  //   hdgRate 是相邻两次 #p 之间的转角速度，predictPose 用它把方向外推到
+  //   "现在 + lead" 那一刻 —— 超前感就来自这里。
+  //
+  // 为什么不用板上陀螺：陀螺只测角速度、没有绝对基准，一旦让它在没有锚点的时候
+  // 自己走，要么被手机值一秒一次地抹掉（看不出转），要么反过来冻结手机值
+  // （转几次就不动）。两条路都试过，都不如原版稳。板上 QMI8658 只服务倾斜角。
   float cx, cy, hPred;
   predictPose(t, leadMs / 1000.0f, cx, cy, hPred);
-  float targetHdg = hPred;
+  // 方向来源（v7.14 按两种工况各给一个唯一权威，**不做任何融合** ——
+  // 融合正是之前"转几次就不动"的根源：锚点和陀螺互相压就会出现谁都不生效的死区）：
+  //   A. 运动（#p 新鲜 且 车速 >= MAP_MOVE_KMH）：原版 MotoNav 的做法，
+  //      用手机算好的「路线前视切线 / roadBearing」+ hdgRate 外推。导航里的真理。
+  //   B. 静止（#p 新鲜但车速 < MAP_MOVE_KMH）：用 #A 的手机罗盘。
+  //      静止时位置不动，高德给的道路方向也就定死不变，手机屏上的地图却是
+  //      跟着姿态转的；板子这时必须跟 #A 一起转，否则就是"手机转、板子不转"。
+  //   C. #p 断了（室内、丢星、刚开机）：也用 #A。
+  // #A = 手机给的「上次 #p 的车头方向 + 从那以后陀螺转过的角度」，不用磁力计，
+  // 不怕室内磁干扰，也不需要安装角补偿。
+  const bool poseFresh = posAt != 0 && (uint32_t)(t - posAt) < 2500;
+  const bool dirFresh  = mapHdg >= 0 && mapHdgAt != 0 && (uint32_t)(t - mapHdgAt) < 1500;
+  const bool moving    = poseFresh && posKmh >= MAP_MOVE_KMH;
+  int hdgSrc = 0;                                       // 0=#p 运动 1=#A 罗盘 2=兜底
+  float hdgBase;
+  if (moving)                   hdgBase = hPred;         // A
+  else if (dirFresh)          { hdgBase = (float)mapHdg; hdgSrc = 1; }   // B / C
+  else                        { hdgBase = hPred;         hdgSrc = poseFresh ? 0 : 2; }
+  (void)hdgSrc;                                         // 只在 DIR_SERIAL_DEBUG 下用到
+  float targetHdg = hdgBase;
   if (mapRotManual) targetHdg = mapRotNormalize(mapRotHeading);
   viewTargetHdg = targetHdg;
   if (corrAt) {                                         // v2.6 平滑修正
@@ -28,18 +55,29 @@ void drawMapFrame() {
   float dh = targetHdg - viewHdg;
   while (dh > 180) dh -= 360;
   while (dh < -180) dh += 360;
-  // v3.7 按时间平滑转动（和帧率无关）：时间常数 0.35 秒，最快每秒转 70 度。
-  //      每一帧之间画面变化更小、更均匀，转弯时的撕裂感会轻很多（这块板子没接屏幕的刷新同步信号，
-  //      没法从硬件上完全消除撕裂，只能让相邻两帧尽量接近）
+  // v7.13 按时间平滑转动（和帧率无关）：时间常数 0.10 秒，最快每秒转 200 度。
+  //      手机已经把车头方向做成"路线前视切线"（入弯前就摆过去），固件这一层
+  //      只负责把它画顺，不能再自己加惯性 —— 之前的 0.22 秒 / 70 度每秒
+  //      会让 90 度弯要 1.3 秒才转完，看起来就是"箭头总落后半拍"。
   static unsigned long lastViewAt = 0;
   float vdt = lastViewAt ? (t - lastViewAt) / 1000.0f : 0.05f;
   lastViewAt = t;
   if (vdt > 0.25f) vdt = 0.25f;
-  float hstep = dh * (1.0f - expf(-vdt / 0.22f));       // v6.7 0.35 → 0.22 秒：追得更紧
-  float hmax = fminf(70.0f * vdt, 3.5f);                // v6.0 每帧最多转 3.5°（防撕裂）
+  float hstep = dh * (1.0f - expf(-vdt / 0.10f));       // 时间常数 0.10 秒：追得更紧
+  float hmax = fminf(200.0f * vdt, 10.0f);              // 每帧最多转 10°（兼顾防撕裂）
   if (hstep > hmax) hstep = hmax;
   if (hstep < -hmax) hstep = -hmax;
   viewHdg += hstep;
+#if DIR_SERIAL_DEBUG
+  static unsigned long mapDbgAt = 0;
+  if (t - mapDbgAt >= 1500) {
+    mapDbgAt = t;
+    Serial.printf("MAP src=%d hdg=%.1f view=%.1f hPred=%.1f a=%d kmh=%.0f move=%d poseAge=%lu aAge=%lu\n",
+                  hdgSrc, hdgBase, viewHdg, hPred, mapHdg, posKmh, moving ? 1 : 0,
+                  posAt ? (unsigned long)(t - posAt) : 99999UL,
+                  mapHdgAt ? (unsigned long)(t - mapHdgAt) : 99999UL);
+  }
+#endif
   const bool dragon = styleIdx() == ST_DRAGON;
   bool vecOK = !dragon && mapValid && mapFrame == posFrame;
   bool rasOK = !dragon && rasterValid && rasterFrame == posFrame;

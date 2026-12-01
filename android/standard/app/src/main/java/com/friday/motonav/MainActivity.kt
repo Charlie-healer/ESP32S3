@@ -1076,7 +1076,7 @@ class MainActivity : AppCompatActivity() {
 
         // 标题
         root.addView(label("小地图风格", 22f, TEXT, bold = true))
-        root.addView(label("12 种风格。前 4 种有实拍预览，其余为配色示意；切换后手机会按对应风格重新抓图，圆屏需 v7.12.11 或更新固件。", 12f, SUB).apply {
+        root.addView(label("12 种风格。有实拍预览的风格显示圆屏实图，其余为配色示意；切换后手机会按对应风格重新抓图，圆屏需 v7.12.11 或更新固件。", 12f, SUB).apply {
             setPadding(0, dp(4), 0, dp(12))
         })
         // 卡片网格（两列）
@@ -1669,6 +1669,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         BleLink.resetScanBackoff()
+        // 罗盘 #C 不再只服务第 3 页：没有 #p（室内、没开导航、丢星）时，
+        // 圆屏地图的朝向就靠这条线，否则箭头会钉死、地图完全不转。
+        // start() 自带重入保护，重复调用无副作用。
+        CompassFeeder.start(this)
         NavService.updateWakeLock()
         if (searchInput?.text.isNullOrBlank()) refreshHomeIdle?.invoke()     // v6.3 选路线页回来：更新“最近去过”
     }

@@ -254,6 +254,9 @@ class AmapScreenReader : AccessibilityService() {
         if (out.isEmpty()) return
         AmapProbe.screenCount++
         AmapProbe.add("高德界面", "s:$pkg", "应用 = $pkg\n  " + out.joinToString(" / "))
+        // 红绿灯倒计时候选：单独记一条，方便现场导航时一眼看出高德把秒数放在哪种节点里
+        val hot = out.filter { it.contains("灯") || it.contains("秒") || it.contains("轮") || it.contains("等待") }
+        if (hot.isNotEmpty()) AmapProbe.add("红绿灯候选", "tl:$pkg", hot.joinToString(" / "))
     }
 
     override fun onInterrupt() {}

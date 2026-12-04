@@ -36,6 +36,9 @@ object AmapSdkRaster {
     /** 楼块近景 tile 的边长（米）= 600 像素 × MPP */
     private const val TILE_M = 900
 
+    /** 分类统计日志的节流时刻：这条每帧都会算，30 秒一条够用 */
+    private var lastClsLog = 0L
+
     interface Host {
         fun capture(f: MapGeo.Frame,x0: Int,y0: Int,size: Int,satellite: Boolean,style: Int,done: (Shot?,String?) -> Unit)
         fun cancelCapture()
@@ -118,12 +121,12 @@ object AmapSdkRaster {
             for(i in raw.indices step 7)if(raw[i]!=raw[0]){different=true;break}
             if(!different)throw IOException("高德返回纯色图片，保留当前底图")
             if(satellite){
-                // v8.3.39 「白昼通透 / 夜色深邃」也改用高德官方卫星影像做底图。
-                // 夜色由手机侧统一压暗偏冷，固件对这两个主题不再二次压暗（RasterRenderer 的 appToned）；
-                // 纯「卫星图」风格保持原样，仍由固件按 nightOn 统一压暗。
-                val phoneTone=style==MapStylePolicy.DAY || style==MapStylePolicy.NIGHT
-                val dark=phoneTone && (style==MapStylePolicy.NIGHT || MapFeeder.nightNow)
-                return SatelliteRaster.encode(f,cx,cy,half,raw,shouldCancel,dark)
+                // 纯「卫星图」风格：官方影像原样下发，压暗交给固件按 nightOn 统一做
+                // （RasterRenderer 的 appToned）。v8.3.43 起「白昼通透 / 夜色深邃」已改回
+                // 矢量底图，不再走这里，所以手机侧不需要再按主题二次压暗 —— 原来那句
+                // phoneTone = style==DAY || style==NIGHT 是死逻辑：进这个分支时 style 恒定
+                // 为 VICE_CITY（build 的默认值），两个条件永远不成立。
+                return SatelliteRaster.encode(f,cx,cy,half,raw,shouldCancel,false)
             }
             // Each style starts from the captured SDK pixels, never another style's output.
             if(style==MapStylePolicy.ORIGINAL || style==MapStylePolicy.MINIMAL) {
@@ -187,8 +190,11 @@ object AmapSdkRaster {
             val bg=AmapRasterColors.ROAD_REFERENCE_LUM;val colors=HashMap<Int,Int>()
             val indices=ByteArray(n*n){i->colors.getOrPut(raw[i]){MapGeo.classifyPixel(raw[i],bg)}.toByte()}
             val roads=MapGeo.dilateRoads(MapGeo.cleanRaster(indices,n,n,raw=raw,bgLum=bg),n,n)
-            // v8.3.40 诊断：分类图里各类别各有多少像素，用来确认路名/POI 真的进来了
-            run{
+            // v8.3.40 诊断：分类图里各类别各有多少像素，用来确认路名/POI 真的进来了。
+            // 只打前 3 帧 —— 这条在导航中每帧都会走到，常开等于给 logcat 灌水。
+            val nowCls=System.currentTimeMillis()
+            if(nowCls-lastClsLog>=30000){
+                lastClsLog=nowCls
                 val c=IntArray(16)
                 for(v in roads)c[v.toInt() and 15]++
                 android.util.Log.i("MotoNavMap","cls n=$n block=${c[0]} road=${c[1]} park=${c[2]} water=${c[3]} label=${c[MapGeo.PX_LABEL]} poi=${c[MapGeo.PX_POI]}")

@@ -51,6 +51,17 @@ object MapMarkedRaster {
 
     /** 最近一次编码抓到的标注像素数。AmapSdkRaster 用它判断「这张截图根本没带标注层」。 */
     @Volatile var lastLabelPx = 0
+
+    /** 调试图开关：**默认关闭**。
+     *
+     *  打开时每 [DUMP_MS] 往 `Android/data/.../files/` 写两张 1200×1200 PNG（raw + 量化结果），
+     *  用于离线比对「高德原图 vs 圆屏实际显示」。导航中每帧还要多分配一个 1.44M 的 IntArray，
+     *  低端机上有可感知的 I/O 与 GC 抖动，所以只在需要抓图时置 true 并重新编译。 */
+    @Volatile var dumpEnabled = false
+    private const val DUMP_MS = 15000L
+
+    /** 标注统计日志的节流时刻：导航中每 490ms 编码一帧，30 秒一条够定位，也不刷屏 */
+    private var lastLabelLog = 0L
     private fun lum(c: Int): Int =
         (((c shr 16) and 255) * 30 + ((c shr 8) and 255) * 59 + (c and 255) * 11) / 100
 
@@ -209,10 +220,14 @@ object MapMarkedRaster {
      *  原来两个 tag 各自 15 秒限流，经常一个是上一帧的图，配对就废了（v8.3.53 改） */
     private var lastPairDump = 0L
 
-    private fun dumpPair(raw: IntArray, shown: IntArray, n: Int) {
-        val now = System.currentTimeMillis()
-        if (now - lastPairDump < 15000) return
+    /** 该不该存这一帧的调试图（先判开关再做任何分配） */
+    private fun dumpDue(now: Long): Boolean {
+        if (!dumpEnabled || now - lastPairDump < DUMP_MS) return false
         lastPairDump = now
+        return true
+    }
+
+    private fun dumpPair(raw: IntArray, shown: IntArray, n: Int) {
         try {
             val dir = MapFeeder.appContext()?.getExternalFilesDir(null) ?: return
             writePng(File(dir, "dbg_raw.png"), raw, n)
@@ -237,13 +252,17 @@ object MapMarkedRaster {
     fun encode(f: MapGeo.Frame, x0: Int, y0: Int, n: Int, raw: IntArray,
                stop: () -> Boolean, tone: ((IntArray) -> IntArray)? = null): ByteArray {
         lastLabelPx = countLabels(raw, n, n, stop)
-        android.util.Log.i("MotoNavMap", "marks n=$n label=$lastLabelPx")
+        val nowLog = System.currentTimeMillis()
+        if (nowLog - lastLabelLog >= 30000) {
+            lastLabelLog = nowLog
+            android.util.Log.i("MotoNavMap", "marks n=$n label=$lastLabelPx")
+        }
         val q = OriginalMapColors.quantize(raw, { stop() }, 16)
         val indices = q.indices
         var palette = q.palette
         if (tone != null) palette = tone(palette)
-        // v8.3.44 调试图：先存高德原图，再存实际下发的量化结果
-        if (f.id >= 0) {
+        // v8.3.44 调试图：先存高德原图，再存实际下发的量化结果（默认关，见 dumpEnabled）
+        if (f.id >= 0 && dumpDue(System.currentTimeMillis())) {
             val shown = IntArray(indices.size) { k ->
                 val idx = indices[k].toInt() and 15
                 val c = palette[idx]

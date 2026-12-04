@@ -4,8 +4,8 @@
 static inline uint16_t blendF(uint16_t a, uint16_t b, uint32_t t);   // v6.1 后面定义
 bool rasHasPal = false;                    // v6.1 卫星图自带调色板
 uint16_t rasPal[16];
-static uint8_t rasDbgN = 0;                // v7.22.14 只打前 4 个带调色板的包，避免刷屏
-static uint8_t rasNoPalN = 0;              // v7.22.14 不带调色板的包计数（会把标注槽打成底色）
+static uint8_t rasDbgN = 0;                // v7.22.18 只打前 4 个带调色板的包，避免刷屏
+static uint8_t rasNoPalN = 0;              // 不带调色板的包计数（索引会落回底色，圆屏上就是「字全没了」）
 
 // 罪恶都市局部边界几何；其它风格仍读取原来的 4 位材质图。
 uint16_t *rasterVice = nullptr;
@@ -274,9 +274,11 @@ bool parseRaster(const uint8_t *p, uint32_t len) {
   rasMpp=next.mm/1000.0f; rasterFrame=next.frame; rasHasPal=next.palette;
   if (next.palette) for (int i=0;i<16;i++) rasPal[i]=rasterU16(p+16+2*i);
   rasterValid=true; rasterAt=millis();
-  // v7.22.14 诊断：确认「带调色板」的底图到底有没有把标注槽（14 路名 / 15 POI）送进来。
-  // 同时记录「不带调色板」的包 —— 它会把 rasHasPal 置回 false，那样索引 14/15 就会落回
-  // C_BLOCK，圆屏上表现就是「地图有、字和 POI 全没了」。两个计数一起看才能定位。
+  // v7.22.18 诊断：只确认「这包带不带调色板」。
+  // 原来还会扫一遍全图统计 14/15 号索引（当作路名/POI 的专用槽）—— 那个约定 v8.3.53 就废了：
+  // App 侧删掉了标注染色，16 色纯切分本身就保得住字和图标，14/15 号只是普通颜色。
+  // 统计出来的数恒为 0，白扫 36 万像素，删掉。
+  // 不带调色板的包仍然要报：索引会落回 C_BLOCK，圆屏上就是「地图有、字和 POI 全没了」。
   if (!next.palette) {
     if (rasNoPalN < 4) {
       rasNoPalN++;
@@ -286,22 +288,9 @@ bool parseRaster(const uint8_t *p, uint32_t len) {
     }
   } else if (rasDbgN < 4) {
     rasDbgN++;
-    uint32_t c14 = 0, c15 = 0;
-    int bw = next.blocksWide;
-    for (uint32_t y = 0; y < next.height; y += 2) {
-      uint32_t rowBase = (((uint32_t)(y >> 4) * bw) << 8) | ((y & 15) << 4);
-      for (uint32_t x = 0; x < next.width; x += 2) {
-        uint32_t a = rowBase | (((uint32_t)x >> 4) << 4) | (x & 15);
-        uint8_t byte = rasterBuf[a >> 1];
-        uint8_t idx = (a & 1) ? (byte >> 4) : (byte & 15);
-        if (idx == 14) c14++; else if (idx == 15) c15++;
-      }
-    }
-    Serial.printf("RAS pal=1 w=%u mm=%u f=%u theme=%d night=%d lab=%lu poi=%lu pal14=%04X pal15=%04X nopal=%u\n",
+    Serial.printf("RAS pal=1 w=%u mm=%u f=%u theme=%d night=%d\n",
                   (unsigned)next.width, (unsigned)next.mm, (unsigned)next.frame,
-                  themeIdx, nightOn ? 1 : 0,
-                  (unsigned long)c14, (unsigned long)c15,
-                  rasPal[14], rasPal[15], (unsigned)rasNoPalN);
+                  themeIdx, nightOn ? 1 : 0);
   }
   return true;
 }

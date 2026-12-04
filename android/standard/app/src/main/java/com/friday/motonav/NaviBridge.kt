@@ -366,6 +366,9 @@ object NaviBridge {
         lastUpdateAt = 0L; lastGap = 0.0
         lastSent = ""
         lastSpeedMsg = ""; lastCamMsg = ""; lastCamAt = 0L; lastLaneMsg = ""
+        // 诊断日志的节流状态跟着归零，新一趟导航的前几条一定要打出来
+        lastHdgSrc = -1; lastHdgPick = -1f; lastHdgLog = 0L
+        lastSpdLogV = -99; lastSpdLogAt = 0L; lastBottomLog = ""
         camLimit = 0; camMinDist = Int.MAX_VALUE
         lastRoadText = ""; lastBottomText = ""
         extraInfo = ""
@@ -656,8 +659,15 @@ object NaviBridge {
 
     private fun sendText(slot: Int, text: String, maxW: Int, size: Float, minSize: Float) {
         val img = TextImage.render(text, maxW, size, minSize)
-        // 底部那行的实际像素宽高（排查「胶囊太大被固件丢掉」「长路名被截断」用）
-        if (slot == 1) android.util.Log.i("MotoNavMap", "bottom w=${img?.w} h=${img?.h} t=$text")
+        // 底部那行的实际像素宽高（排查「胶囊太大被固件丢掉」「长路名被截断」用）。
+        // 只在内容真的变了才打：这行每帧都刷，距离一位数一变就一条，常开等于刷屏。
+        if (slot == 1) {
+            val k = "$maxW|$text"
+            if (k != lastBottomLog) {
+                lastBottomLog = k
+                android.util.Log.i("MotoNavMap", "bottom w=${img?.w} h=${img?.h} t=$text")
+            }
+        }
         if (img == null) BleLink.sendImage(slot, 0, 0, ByteArray(0))
         else BleLink.sendImage(slot, img.w, img.h, img.data)
     }
@@ -679,6 +689,19 @@ object NaviBridge {
     private var spdShown = -1
     private var spdZeroRun = 0
     private var lastHdgLog = 0L
+    private var lastHdgSrc = -1
+    private var lastHdgPick = -1f
+    private var lastSpdLogAt = 0L
+    private var lastSpdLogV = -99
+    private var lastBottomLog = ""
+
+    /** 两个航向的最短夹角（0~180）。prev 还没打过日志时返回 180，保证第一帧一定输出一条 */
+    private fun hdgGap(now: Float, prev: Float): Float {
+        if (prev < 0f || !now.isFinite()) return 180f
+        var d = (now - prev) % 360f
+        if (d < 0f) d += 360f
+        return if (d > 180f) 360f - d else d
+    }
 
     private fun smoothSpeed(rawF: Float): Int {
         val raw = if (rawF.isFinite() && rawF > 0f) rawF else 0f
@@ -768,9 +791,19 @@ object NaviBridge {
                     else -> CourseHeading.lastOrNull() ?: lastGoodBearing
                 }
                 lastGoodBearing = bearing
-                // v7.23 方向诊断：同一时刻把四个候选值都打出来，定位「板子反 180°」
-                if (epoch - lastHdgLog >= 2000) {
+                // v7.23 方向诊断：同一时刻把四个候选值都打出来，定位「板子反 180°」。
+                // 只在「数据源切换」或「结果突变 >45°」时打，另加 30 秒心跳 —— 原来固定每 2 秒
+                // 一条，导航中一直占着 logcat，真出异常时反而被正常日志淹没。
+                val src = when {
+                    trustSnap -> 1
+                    roadOk -> 2
+                    course != null && kmhRaw >= COURSE_MIN_KMH -> 3
+                    else -> 4
+                }
+                if (src != lastHdgSrc || hdgGap(bearing, lastHdgPick) > 45f || epoch - lastHdgLog >= 30000) {
                     lastHdgLog = epoch
+                    lastHdgSrc = src
+                    lastHdgPick = bearing
                     android.util.Log.i("MotoNavHdg",
                         "pick=${bearing.roundToInt()} snap=${snap?.heading?.roundToInt()} " +
                         "road=${if (roadOk) roadB.roundToInt() else -1} course=${course?.roundToInt() ?: -1} " +
@@ -782,8 +815,14 @@ object NaviBridge {
             val m = "#v,$kmh"
             if (m != lastSpeedMsg) {
                 lastSpeedMsg = m
-                // 只在变化时打一行：静止时应该完全不刷，动起来才刷（排查"停着也一直变"用）
-                android.util.Log.i("MotoNavSpeed", "v=$kmh raw=${loc.speed}")
+                // 只在下发内容变了才考虑打日志，日志本身再叠一层节流（跳变 ≥5 km/h 或 10 秒）：
+                // 原地抖动被去抖吃掉，但骑起来每秒都会变一次，常开会把 logcat 冲满。
+                val nowMs = System.currentTimeMillis()
+                if (Math.abs(kmh - lastSpdLogV) >= 5 || nowMs - lastSpdLogAt >= 10000) {
+                    lastSpdLogAt = nowMs
+                    lastSpdLogV = kmh
+                    android.util.Log.i("MotoNavSpeed", "v=$kmh raw=${loc.speed}")
+                }
                 BleLink.send(m)
             }
         }

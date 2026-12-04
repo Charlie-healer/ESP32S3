@@ -103,6 +103,8 @@ object NaviBridge {
 
     // ---- 推算用的状态（只在主线程里读写）----
     private var active = false
+    /** 是否正在导航（红绿灯转发器用它决定要不要往圆屏推卡片） */
+    val navigating: Boolean get() = active
     private val arrivalSession = ArrivalPolicy()
     private var curDir = ""
     private var curAngle: Int? = null          // v1.8 当前路口的实际转弯角度（度），算不出来时为 null
@@ -358,6 +360,7 @@ object NaviBridge {
 
     private fun resetState() {
         handler.removeCallbacks(tick)
+        TrafficLightSync.onNaviStopped()          // 导航结束立刻把圆屏的灯卡收掉
         tripStartAt = 0L; tripMeters = 0.0; tripMaxKmh = 0; tripLat = Double.NaN; tripLng = Double.NaN   // v7.9
         active = false
         curDir = ""; curStep = -1; curAngle = null; angleKey = ""; lastRouteKey = ""

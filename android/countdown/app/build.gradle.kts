@@ -39,8 +39,8 @@ android {
         applicationId = "com.friday.motonav.countdown"
         minSdk = 28
         targetSdk = 35
-        versionCode = 181
-        versionName = "8.3.26-single.31"
+        versionCode = 182
+        versionName = "8.3.26-single.32"
         ndk { abiFilters += setOf("arm64-v8a") }
     }
 

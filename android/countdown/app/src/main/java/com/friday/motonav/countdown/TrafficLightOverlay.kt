@@ -29,6 +29,7 @@ object TrafficLightOverlay {
     private var gateWasOpen=false
     private var approachKey=""
     private var frameId=1
+    private val seenKeyTypes=HashMap<Int,Int>()
     private var frameOpened=false
     private var frameSent=false
     private var frameAt=0L
@@ -88,7 +89,16 @@ object TrafficLightOverlay {
         CarNavSync.standard(i)
         if(!enabled)return
         try {
-            if(i.getIntExtra("KEY_TYPE",-1)!=60073)return
+            val keyType=i.getIntExtra("KEY_TYPE",-1)
+            // 诊断：高德到底发不发 60073、用的是哪些 extra 键。每种 KEY_TYPE 只报一次，
+            // 现场排查「读秒不显示」时一眼就能看出上游是没发、还是字段名变了。
+            if(seenKeyTypes.size<12 || seenKeyTypes.containsKey(keyType)) {
+                val seen=(seenKeyTypes[keyType]?:0)+1
+                if(seen==1) Log.i("MotoNavLightOverlay", JSONObject().put("event","key-type")
+                    .put("type",keyType).put("keys",JSONArray(i.extras?.keySet()?.toList()?:emptyList<String>())).toString())
+                seenKeyTypes[keyType]=seen
+            }
+            if(keyType!=60073)return
             packets++
             val json=i.getStringExtra("lightsData")
             if(i.getBooleanExtra("clearLights",false) || i.getBooleanExtra("EXTRA_CLEAR_LIGHTS",false) ||

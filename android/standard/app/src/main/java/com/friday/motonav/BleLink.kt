@@ -667,6 +667,14 @@ object BleLink {
         pump()
     }
 
+    /** 瞬时消息（红绿灯读秒、相位清空）：只进控制队列，不记 lastState。
+     *  读秒是有 TTL 的时效数据，重连后补发上一秒的秒数只会显示错的数字。 */
+    fun sendTransient(msg: String) {
+        val k = keyOf(msg)
+        synchronized(lock) { enqueue(k, msg.toByteArray(Charsets.UTF_8)) }
+        pump()
+    }
+
     /** 一次性事件，但用唯一 key，避免多条通知在控制队列里互相覆盖。 */
     fun sendEventKey(key: String, msg: String) {
         synchronized(lock) { enqueue(key, msg.toByteArray(Charsets.UTF_8)) }

@@ -163,7 +163,7 @@ import androidx.core.view.WindowInsetsCompat
  */
 // v8.3.44 这个常量以前一直没跟着 build.gradle 的 versionName 走，界面上长期显示 8.3.42，
 // 装机后根本分不清装的是哪一版（前面排查 POI 就被这个坑了一次）。改版本号时两边一起改。
-const val APP_VERSION = "v8.3.62-info.1"
+const val APP_VERSION = "v8.3.63-info.1"
 
 class MainActivity : AppCompatActivity() {
     // ---------------- 配色（v8.3.24-ui.1 白夜模式：跟随系统深浅色，取值统一走 NavStyle） ----------------

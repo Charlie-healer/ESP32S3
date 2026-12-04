@@ -102,8 +102,12 @@ object TrafficLightSync {
         val type = i.getIntExtra("KEY_TYPE", -1)
         if (seenTypes.size < 12 || seenTypes.containsKey(type)) {
             val n = (seenTypes[type] ?: 0) + 1
-            // 每种 KEY_TYPE 只报一次：现场排查「高德到底发不发 60073」够用，又不会刷屏
-            if (n == 1) Log.i("MotoNavLight", "upstream KEY_TYPE=$type")
+            // 每种 KEY_TYPE 只报一次，带 extra 键名：一眼看出「高德没发 60073」
+            // 还是「发了但字段改名了（lightsData → lightList 之类）」，不用再猜
+            if (n == 1) {
+                val keys = i.extras?.keySet()?.sorted() ?: emptySet<String>()
+                Log.i("MotoNavLight", "upstream KEY_TYPE=$type keys=$keys")
+            }
             seenTypes[type] = n
         }
         if (type != KEY_TYPE_LIGHTS) return

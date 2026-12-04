@@ -2,6 +2,16 @@
 // 进度环及边缘告警绘制。由 MotoNav.ino 按依赖顺序包含，仅编译一次。
 // ================= 圆环 =================
 
+// v7.21 左右两个半环各自上下留的空隙（度）。行程/电量不再首尾相接，
+// 满行程、满电量时也只画到 6 点/12 点内侧一小段，看着是两个对称的半表盘。
+// v7.21.2 底部缺口单独一项、比顶部大：缺口里要放环下面那两个百分比。
+#ifndef RING_HALF_GAP_DEG
+#define RING_HALF_GAP_DEG 12.0f        // 顶部缺口（12 点两侧各让出这么多）
+#endif
+#ifndef RING_BOTTOM_GAP_DEG
+#define RING_BOTTOM_GAP_DEG 26.0f      // 底部缺口（6 点两侧各让出这么多，合计 52°）
+#endif
+
 // 填充一段圆环：p0~p1 表示位置（0 = 正上方，顺时针，1 = 一整圈），每 0.5° 两个三角形
 // v1.8.3 抗锯齿圆环：开机时把半径 RLUT_MIN~RLUT_MAX 之间每个像素的“半径、角度”算好存表，
 // 按整数半径分桶；画环时只遍历需要的那几圈像素，按到边缘的距离算覆盖率，和底色混合。
@@ -190,20 +200,42 @@ void arcBand(float a0, float a1, float rIn, float rOut, uint16_t c, int alpha = 
 #define TRIP_DONE_C 0x5AEB          // 走过的：灰
 #define TRIP_LEFT_C 0x26E8          // 没走的：绿 #22DD44
 #define TRIP_H      2               // 行程环半宽（v7.5 整环 8 → 4 像素粗）
+// v8.4 几何兜底模式：手机 #e 停了（直路长时间没有引导回调）时，按路线几何自己算比例。
+// 由 MapFrame 每帧根据自己的判断置位，tripFrac() 只看这个开关，不重复判断。
+bool tripGeoMode = false;
 float tripFrac() {
-  if (!progOn || !tripOn || cruiseOn || progLastRm < 0) return -1;
+  if (!progOn || cruiseOn) return -1;
+  if (tripGeoMode) return tripProgress.value(millis());   // 几何比例，已经 sample 过
+  if (!tripOn || progLastRm < 0) return -1;
   long total = progDone + tripRemainM;
   if (total < 300) return -1;                            // 太短的路线不显示
   return tripProgress.value(millis());
 }
 
-// 行程环上“现在的位置”小白点
+// 行程环上“现在的位置”小白点。环变细时机型可以一起收（1.75C 环只有 3px 宽）
+#ifndef RING_TRIP_DOT_R
+#define RING_TRIP_DOT_R 5.0f      // 黑边半径
+#endif
+#ifndef RING_TRIP_DOT_R2
+#define RING_TRIP_DOT_R2 3.5f     // 白芯半径
+#endif
 void drawTripDot(float p) {
   if (p <= 0.002f || p >= 0.998f) return;
-  float a = p * 2 * PI;
+  // v7.20 行程在左半圈（6 点 → 12 点）；v7.21 上下各让出缺口（底部比顶部大）
+  // v7.22.10 小白点跟着「剩余段」走：剩余从 12 点往下缩，所以点要贴着顶端那侧算，
+  //   否则环上绿灰交界和白点会分家。
+  // v7.22.13 绿段改成贴底（从上往下缩），分界角 = 底部起点 + span×(1-p)，
+  //   点跟着分界走，正好压在绿灰交界上。
+  const float gT = RING_HALF_GAP_DEG * PI / 180.0f;
+  const float gB = RING_BOTTOM_GAP_DEG * PI / 180.0f;
+  float a = PI + gB + (PI - gT - gB) * (1.0f - p);
   float x = CX + RING_R * sinf(a), y = CX - RING_R * cosf(a);
-  aaDisc(x, y, 5.0f, C_BLACK);                           // v7.5 环变细了，小白点保持原来大小
-  aaDisc(x, y, 3.5f, C_WHITE);
+  // v7.16 环粗细可以由手机调，小白点按“当前粗细 / 出厂粗细”等比缩放（默认 1.0，175 不变）
+  float k = ringThickPx / (float)ringThickDefault;
+  if (k < 0.4f) k = 0.4f;
+  if (k > 2.0f) k = 2.0f;
+  aaDisc(x, y, RING_TRIP_DOT_R * k, C_BLACK);
+  aaDisc(x, y, RING_TRIP_DOT_R2 * k, C_WHITE);
 }
 
 // 大箭头画面用：整圈行程环

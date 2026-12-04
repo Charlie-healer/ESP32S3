@@ -18,15 +18,30 @@ bool crossShow = false;       // 当前是否显示
 bool crossWant = false;       // 手机要求显示（#X,1 置真 / #X,0 置假）
 static tinfl_decompressor *crossInflater = nullptr;
 
-// 小窗固定在右下角，避开 LIGHTS 卡片和左下转向圆牌。
-// 红绿灯卡片在 y=126 起，最多 4 行时底边到 310，所以小窗必须从 316 以下开始，
-// 否则 4 行（"其他方向"存在）时会被小窗顶边压掉一截。
+// 小窗固定在顶部居中（y 和板子自绘的路口卡一致，两种模式看着是同一个位置），
+// 不再压右下角：那里被行程行和转弯小牌占着，4 行红绿灯时还会顶掉一截。
 void crossBox(int &x, int &y, int &w, int &h) {
   w = crossW; h = crossH;
-  x = CX + 6;
-  y = LCD_HEIGHT - h - 78;
-  if (y < 316) y = 316;
-  if (x + w > LCD_WIDTH - 12) x = LCD_WIDTH - 12 - w;
+  x = CX - w / 2;
+  y = 28;                                              // v7.20 跟着自绘卡挪进顶部渐变区（原 132）
+  if (y + h > 300) y = 300 - h;
+  if (x < 6) x = 6;
+  if (x + w > LCD_WIDTH - 6) x = LCD_WIDTH - 6 - w;
+}
+
+// 半透明深色底板（CrossOverlay 在 MapHud.h 之前包含，这里自己实现一份）
+static void crossPanel(int x, int y, int w, int h, int r, int keep) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  for (int j = max(0, y); j < min(LCD_HEIGHT, y + h); j++) {
+    for (int i = max(0, x); i < min(LCD_WIDTH, x + w); i++) {
+      int dx = i < x + r ? x + r - i : (i >= x + w - r ? i - (x + w - r - 1) : 0);
+      int dy = j < y + r ? y + r - j : (j >= y + h - r ? j - (y + h - r - 1) : 0);
+      if (dx * dx + dy * dy > r * r) continue;
+      uint16_t &p = fb[j * LCD_WIDTH + i];
+      p = blend565(C_BLACK, p, keep);
+    }
+  }
 }
 
 bool parseCross(const uint8_t *d, uint32_t total) {
@@ -113,9 +128,11 @@ void drawCrossOverlay() {
   if (!fb) return;
   int x, y, w, h;
   crossBox(x, y, w, h);
-  const int R = 8;
-  gfx->fillRoundRect(x - 4, y - 4, w + 8, h + 8, R + 4, 0x0000);
-  gfx->drawRoundRect(x - 4, y - 4, w + 8, h + 8, R + 4, C_WHITE);
+  const int R = 10;
+  // v7.17 边框从“纯黑+白粗线”换成和自绘卡一致的半透明深底 + 细灰边，
+  // 高德图本身是白底，压一圈白框在深色主题上太跳。
+  crossPanel(x - 4, y - 4, w + 8, h + 8, R + 4, 46);
+  gfx->drawRoundRect(x - 4, y - 4, w + 8, h + 8, R + 4, 0x7BEF);
   for (int r = 0; r < h; r++) {
     int yy = y + r;
     if (yy < 0 || yy >= LCD_HEIGHT) break;

@@ -39,8 +39,8 @@ android {
         applicationId = "com.friday.motonav.countdown"
         minSdk = 28
         targetSdk = 35
-        versionCode = 180
-        versionName = "8.3.26-single.30"
+        versionCode = 181
+        versionName = "8.3.26-single.31"
         ndk { abiFilters += setOf("arm64-v8a") }
     }
 
@@ -89,5 +89,5 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-ktx:1.9.3")
-    implementation("com.amap.api:navi-3dmap-location-search:11.2.100_3dmap11.2.100_loc11.2.100_sea9.8.1")
+    implementation("com.amap.api:navi-3dmap-location-search:10.1.600_3dmap10.1.600_loc6.5.1_sea9.7.4")
 }

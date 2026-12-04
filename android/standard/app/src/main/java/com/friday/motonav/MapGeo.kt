@@ -333,6 +333,24 @@ object MapGeo {
     const val PX_ROAD = 1
     const val PX_PARK = 2
     const val PX_WATER = 3
+    /**
+     * v8.3.38 路面文字 / POI 标注：比底色暗得多的低饱和像素（高德的黑灰文字、图标描边）。
+     * 以前这些和楼块轮廓一起被当「脏点」清掉，所以除了原图主题，所有重上色的主题
+     * 都看不到路名。现在单独给一类，由固件按主题深浅配一个对比色画出来。
+     * 编号取 8：0~3 是四种材质、4 是暖色主路、4~7 固件留给楼块屋顶/轮廓。
+     */
+    const val PX_LABEL = 8
+    /**
+     * v8.3.40 彩色 POI 图标（加油站、便利店、餐饮…）。
+     * 它们的颜色是纯红/纯蓝，分类时会被误判成绿地/水面/黄路，随后按面积当噪点清掉，
+     * 所以所有重上色主题都看不到 POI。这里把「面积很小 + 饱和度很高」的连通块单独标出来，
+     * 固件给一个高对比色，任何主题配色下都能看见。
+     */
+    const val PX_POI = 9
+    /** POI 图标在 2 米/像素的截图上一般 6~15 像素见方 */
+    private const val POI_MAX_AREA = 140
+    /** 高德 POI 图标是纯色（红 #E64A19 / 蓝 #1976D2），饱和度远高于绿地 */
+    private const val POI_MIN_SAT = 0.55
 
     private fun lum(c: Int) = (((c shr 16) and 255) * 30 + ((c shr 8) and 255) * 59 + (c and 255) * 11) / 100
 
@@ -367,11 +385,17 @@ object MapGeo {
             }
             if (hue < 0) hue += 360.0
         }
+        // v8.3.40 纯红（餐饮、银行、医院这类 POI 图标的主色）。先当 POI，
+        // 面积太大再由 cleanRaster 退回道路 —— 小图标留下，红色路面不会被误伤。
+        if (sat > 0.50 && (hue >= 330.0 || hue < 12.0)) return PX_POI
         if (sat > 0.12 && hue in 180.0..255.0) return PX_WATER
         if (sat > 0.10 && hue in 60.0..170.0) return PX_PARK
         if (sat > 0.18 && hue in 10.0..60.0) return PX_ROAD          // 黄色、橙色的主干道
         val l = lum(c)
         if (l >= bgLum + 6) return PX_ROAD                            // 比底色亮的白色道路
+        // v8.3.38 比底色暗得多的低饱和像素 = 路名 / 地名 / POI 图标描边。
+        // 楼块轮廓只比底色暗十几级，不会误判；门限放到 -45 才不会把楼块吃掉。
+        if (sat < 0.45 && l <= bgLum - 28) return PX_LABEL
         // v2.3.2 不再把深色细线（楼块轮廓、图标、描边）当成道路，它们是画面“脏”的主要来源
         return PX_BLOCK
     }
@@ -381,7 +405,8 @@ object MapGeo {
      * 1. 去掉孤立的小块（小于 minSize 像素的道路 / 绿地 / 水面碎块，多半是图标、楼块、文字残留）；
      * 2. 3×3 多数投票平滑一遍，去掉锯齿边上的零星像素。
      */
-    fun cleanRaster(idx: ByteArray, w: Int, h: Int, minRoad: Int = 60, minArea: Int = 40): ByteArray {
+    fun cleanRaster(idx: ByteArray, w: Int, h: Int, minRoad: Int = 60, minArea: Int = 40,
+                    raw: IntArray? = null, bgLum: Int = 0): ByteArray {
         val out = idx.copyOf()
         val seen = BooleanArray(w * h)
         val stack = IntArray(w * h)
@@ -401,17 +426,44 @@ object MapGeo {
                 if (y > 0 && !seen[k - w] && out[k - w].toInt() == c) { seen[k - w] = true; stack[sp++] = k - w }
                 if (y < h - 1 && !seen[k + w] && out[k + w].toInt() == c) { seen[k + w] = true; stack[sp++] = k + w }
             }
-            val limit = if (c == PX_ROAD) minRoad else minArea
+            // 大红块（红色主路 / 拥堵线）不是 POI，退回道路
+            if (c == PX_POI && cn > POI_MAX_AREA) {
+                for (i in 0 until cn) out[comp[i]] = PX_ROAD.toByte()
+                continue
+            }
+            // v8.3.40 彩色 POI 图标：面积小 + 饱和度高的块改判成 PX_POI，别当噪点清掉。
+            // 必须在「按面积清理」之前判，否则图标先被清成街区色就再也找不回来了。
+            if (raw != null && c != PX_LABEL && cn <= POI_MAX_AREA) {
+                var satAcc = 0.0
+                for (i in 0 until cn) {
+                    val px = raw[comp[i]]
+                    val r = (px shr 16) and 255; val g = (px shr 8) and 255; val b = px and 255
+                    val mx = maxOf(r, maxOf(g, b)); val mn = minOf(r, minOf(g, b))
+                    satAcc += if (mx == 0) 0.0 else (mx - mn).toDouble() / mx
+                }
+                if (cn > 0 && satAcc / cn >= POI_MIN_SAT) {
+                    for (i in 0 until cn) out[comp[i]] = PX_POI.toByte()
+                    continue
+                }
+            }
+            val limit = when (c) {
+                PX_ROAD -> minRoad
+                PX_LABEL -> 0          // v8.3.38 文字笔画本来就小，按面积清会全没
+                PX_POI -> 0
+                else -> minArea
+            }
             if (cn < limit) for (i in 0 until cn) out[comp[i]] = PX_BLOCK.toByte()
         }
         // 3×3 多数投票
         val sm = out.copyOf()
-        val cnt = IntArray(4)
+        val cnt = IntArray(16)
         for (y in 1 until h - 1) for (x in 1 until w - 1) {
+            val self = out[y * w + x].toInt()
+            if (self == PX_LABEL || self == PX_POI) continue   // 文字/POI 不走投票，否则会被周边颜色同化
             cnt.fill(0)
-            for (dy in -1..1) for (dx in -1..1) cnt[out[(y + dy) * w + x + dx].toInt() and 3]++
-            var best = out[y * w + x].toInt() and 3
-            for (c in 0..3) if (cnt[c] > cnt[best]) best = c
+            for (dy in -1..1) for (dx in -1..1) cnt[out[(y + dy) * w + x + dx].toInt() and 15]++
+            var best = self and 15
+            for (c in 0..15) if (cnt[c] > cnt[best]) best = c
             if (cnt[best] >= 5) sm[y * w + x] = best.toByte()
         }
         return sm

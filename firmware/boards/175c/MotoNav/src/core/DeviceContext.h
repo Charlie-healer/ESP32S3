@@ -69,6 +69,36 @@ bool fastFlushOn = true;          // v2.6 快速刷屏
 #define CX 233
 #define RING_R 222
 
+// ===== v7.16 进度环 / HUD 的运行时参数（手机可调：#RING / #HUD）=====
+// 以前这些是编译期常量，改一点就得重烧；现在放在变量里，手机上滑一下立刻生效，
+// 并且存进 NVS，断电再开机还是上次的设置。
+// 粗细：进度弧总宽（px）。底轨和行程环由它推出来，保证三层永远同心同宽，不会露毛边。
+int ringThickPx      = RING_THICK_DEFAULT;
+int ringThickDefault = RING_THICK_DEFAULT;   // 小白点等按比例缩放用
+int ringAlphaPct     = RING_ALPHA_DEFAULT;   // 0~100
+static inline int ringTrackH() { return ringThickPx / 2 < 1 ? 1 : ringThickPx / 2; }   // 底轨半宽
+static inline int ringTripH()  { return ringThickPx / 4 < 1 ? 1 : ringThickPx / 4; }   // 行程环半宽
+static inline int ringAlphaOf(int base) { return base * ringAlphaPct / 100; }
+
+// ===== v7.22.2 两侧圆标（左：车速表；右：红绿灯标）的大小与不透明度 =====
+// 手机发 `#DISC,车速大小,车速透明,灯标大小,灯标透明`，滑一下立刻生效并存 NVS。
+// 大小是半径百分比（60~130，100 = 出厂），透明度 100 = 保持原样、0 = 几乎只剩影子。
+int speedSizePct  = 100;
+int speedAlphaPct = 100;
+int lightSizePct  = 100;
+int lightAlphaPct = 100;
+// 透明度换算成 glassDisc 的 keep：keep 越大保留的底图越多（越透）
+static inline int discKeep(int base, int pct) { return base + (255 - base) * (100 - pct) / 100; }
+// 按百分比缩放半径（留个下限，别缩成看不见的点）
+static inline int pctR(int base, int pct) { int r = base * pct / 100; return r < 8 ? 8 : r; }
+
+// 状态标签（电量 / PH / GPS / AUTO）的统一透明度：0 最实，100 最透（只留字和描边）。
+// hudKeep 是“底色保留的亮度”，越小越黑；44 ~ 255 对应 100% ~ 0% 透。
+int  hudAlpha = HUD_ALPHA_DEFAULT;
+bool hudChips = true;                        // 关掉就不画这些小标签
+static inline int hudKeep()    { return 44 + (255 - 44) * hudAlpha / 100; }
+static inline int hudKeepNav() { int k = hudKeep() - 28; return k < 56 ? 56 : k; }   // 车速/行程/车道：比标签实一点
+
 // ===== 布局（y 坐标）=====
 #define SPEED_Y      50    // 车速数字顶部
 #define ICON_CY      188   // 没有车道时，图标中心（v1.8.2 起只作初始位置，最终按可用区域自动摆放）

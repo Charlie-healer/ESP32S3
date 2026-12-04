@@ -51,7 +51,7 @@ class AmapCaptureHost private constructor(private val context: Context,private v
         map.uiSettings.isScaleControlsEnabled=false
         map.isMyLocationEnabled=false; map.isTrafficEnabled=false
         map.mapType=AMap.MAP_TYPE_NORMAL
-        map.showBuildings(false); map.showIndoorMap(false); map.showMapText(captureStyle==MapStylePolicy.ORIGINAL)
+        map.showBuildings(false); map.showIndoorMap(false); map.showMapText(wantsText())
         map.setOnMapLoadedListener { if (alive) { loaded=true; AmapSdkRaster.state="高德无字底图已就绪" } }
         val close=TextView(context).apply {
             text="×"; textSize=24f; gravity=Gravity.CENTER
@@ -65,6 +65,17 @@ class AmapCaptureHost private constructor(private val context: Context,private v
         AmapSdkRaster.attach(this)
     }
     private fun dp(n: Int)=(n*context.resources.displayMetrics.density+0.5f).toInt()
+    /**
+     * v7.19.2 只有「原版」主题才要 POI 文字 —— 它是原图直出。
+     * 白昼/夜色 是 2m/px、1440px 抓完压到 466 圆屏：高德的 10px 文字缩完只剩 3px，
+     * 读不出来；反过来那些白底标签会被分类成「道路」，变成一块块白斑。
+     * 楼块同理：高德要 zoom 17 才画楼，我们为了覆盖 2.4km 只能到 zoom 15，根本没有楼。
+     */
+    // v8.3.40 白昼 / 夜色也要文字和 POI：它们的底图是直接发的影像 / 原图，
+    // 只有把高德的标注层打开，路名和 POI 才会出现在截图上。
+    // v8.3.42 一个开关管全部主题：POI / 路名 / 地名随「地图信息」走，关掉就是纯色块底图。
+    private fun wantsText()=MapFeeder.mapDetail
+    private fun wantsBuildings(style: Int)=style==MapStylePolicy.ORIGINAL && MapFeeder.mapDetail
     private fun setPreview(show: Boolean) {
         if(background) {
             box.layoutParams=FrameLayout.LayoutParams(256,256,Gravity.TOP or Gravity.END)
@@ -81,7 +92,10 @@ class AmapCaptureHost private constructor(private val context: Context,private v
         if (!alive || !loaded) { done(null,"高德地图初始化中，稍后自动重试"); return }
         if (pending!=null) { done(null,"高德正在准备上一块底图"); return }
         pending=done; satelliteCapture=satellite;captureStyle=style; box.keepScreenOn=true
-        map.mapType=if(satellite)AMap.MAP_TYPE_SATELLITE else AMap.MAP_TYPE_NORMAL
+        map.mapType = when {
+            satellite -> AMap.MAP_TYPE_SATELLITE
+            else -> AMap.MAP_TYPE_NORMAL
+        }
         val id=++serial
         started=SystemClock.elapsedRealtime()
         AmapSdkRaster.state="正在加载高德无字底图"
@@ -91,12 +105,12 @@ class AmapCaptureHost private constructor(private val context: Context,private v
             size=wanted;view.layoutParams=FrameLayout.LayoutParams(size,size)
             setPreview(preview)
         }
-        map.showBuildings(style==MapStylePolicy.ORIGINAL);withoutBuildings=null
+        map.showBuildings(wantsBuildings(style));withoutBuildings=null
         val margin=if(n==600)20.0 else 160.0
-        val bounds=LatLngBounds(LatLng(f.lat(y0-n*(if(satelliteCapture)3.5 else 2.0)-margin),f.lng(x0-margin)),
-            LatLng(f.lat(y0+margin),f.lng(x0+n*(if(satelliteCapture)3.5 else 2.0)+margin)))
+        val bounds=LatLngBounds(LatLng(f.lat(y0-n*(if(satelliteCapture)3.5 else AmapSdkRaster.MPP)-margin),f.lng(x0-margin)),
+            LatLng(f.lat(y0+margin),f.lng(x0+n*(if(satelliteCapture)3.5 else AmapSdkRaster.MPP)+margin)))
         var cameraDone=false
-        map.showMapText(captureStyle==MapStylePolicy.ORIGINAL)
+        map.showMapText(wantsText())
         map.setOnCameraChangeListener(object: AMap.OnCameraChangeListener {
             override fun onCameraChange(p: CameraPosition?) {}
             override fun onCameraChangeFinish(p: CameraPosition?) {
@@ -107,7 +121,9 @@ class AmapCaptureHost private constructor(private val context: Context,private v
                         map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(p).tilt(tilt).build()))
                         return
                     }
-                    cameraDone=true;handler.postDelayed({ request(id,f,x0,y0,n) },700)
+                    // v8.3.58 相机停稳后等 1.3s 再截图（原 700ms）：高德标注层比道路晚渲染，
+                    // 700ms 时经常只有路网没有路名/POI，这种帧发到圆屏就是「地图有、POI 全无」。
+                    cameraDone=true;handler.postDelayed({ request(id,f,x0,y0,n) },1300)
                 }
             }
         })
@@ -120,7 +136,7 @@ class AmapCaptureHost private constructor(private val context: Context,private v
     private fun request(id: Int,f: MapGeo.Frame,x0: Int,y0: Int,n: Int) {
         if (!alive || id!=serial || pending==null) return
         try {
-            map.showMapText(captureStyle==MapStylePolicy.ORIGINAL)
+            map.showMapText(wantsText())
             map.getMapScreenShot(object: AMap.OnMapScreenShotListener {
                 override fun onMapScreenShot(bitmap: Bitmap?) {}
                 override fun onMapScreenShot(bitmap: Bitmap?,status: Int) {
@@ -138,8 +154,8 @@ class AmapCaptureHost private constructor(private val context: Context,private v
                             val camera=map.cameraPosition
                             if(n==600)require(camera.zoom>=17f){"楼块缩放级别不足，保留普通底图"}
                             require(abs(camera.tilt)<0.1 && minOf(abs(camera.bearing),abs(camera.bearing-360))<0.1) { "高德截图方向不正确" }
-                            val north=f.lat(y0.toDouble()); val south=f.lat(y0-n*(if(satelliteCapture)3.5 else 2.0))
-                            val west=f.lng(x0.toDouble()); val east=f.lng(x0+n*(if(satelliteCapture)3.5 else 2.0))
+                            val north=f.lat(y0.toDouble()); val south=f.lat(y0-n*(if(satelliteCapture)3.5 else AmapSdkRaster.MPP))
+                            val west=f.lng(x0.toDouble()); val east=f.lng(x0+n*(if(satelliteCapture)3.5 else AmapSdkRaster.MPP))
                             val projection=map.projection
                             val tl=projection.toScreenLocation(LatLng(north,west)); val tr=projection.toScreenLocation(LatLng(north,east))
                             val bl=projection.toScreenLocation(LatLng(south,west)); val br=projection.toScreenLocation(LatLng(south,east))

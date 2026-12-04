@@ -276,7 +276,10 @@ class NavActivity : AppCompatActivity() {
         Refl.call(o, "setPointToCenter", 0.5, 0.64)     // 车的位置偏下，前方的路多看一点
         Refl.call(o, "setLaneInfoShow", false)
         Refl.call(o, "setModeCrossDisplayShow", true)
-        Refl.call(o, "setRealCrossDisplay", true)
+        // v8.3.59 方法名写错过一次（setRealCrossDisplay 不存在，静默失败），
+        // 正确名是 setRealCrossDisplayShow —— 路口放大图在导航视图里的显示开关
+        if (!Refl.call(o, "setRealCrossDisplayShow", true).first)
+            android.util.Log.w("MotoNavCb", "setRealCrossDisplayShow 不存在")
         Refl.call(o, "setTrafficBarEnabled", false)
         Refl.call(o, "setCompassEnabled", false)
         Refl.call(o, "setSettingMenuEnabled", false)

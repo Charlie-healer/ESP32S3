@@ -9,7 +9,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.LinearGradient
 import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
@@ -158,7 +161,9 @@ import androidx.core.view.WindowInsetsCompat
  *         右=常用目的地/最近去过/出发前准备/骑行轨迹），折叠展开自动重排；连上圆屏自动对时（#TIME，
  *         配合固件 v7.12.9-ui，与 iOS 0.15.2 相同协议）
  */
-const val APP_VERSION = "v8.3.26-ui.1"
+// v8.3.44 这个常量以前一直没跟着 build.gradle 的 versionName 走，界面上长期显示 8.3.42，
+// 装机后根本分不清装的是哪一版（前面排查 POI 就被这个坑了一次）。改版本号时两边一起改。
+const val APP_VERSION = "v8.3.60-info.1"
 
 class MainActivity : AppCompatActivity() {
     // ---------------- 配色（v8.3.24-ui.1 白夜模式：跟随系统深浅色，取值统一走 NavStyle） ----------------
@@ -761,6 +766,31 @@ class MainActivity : AppCompatActivity() {
     private fun subhead(t: String, top: Int = 12) = label(t, 14f, TEXT).apply { setPadding(0, dp(top), 0, dp(8)) }
     private fun note(t: String) = label(t, 12f, SUB).apply { setPadding(0, dp(6), 0, 0) }
 
+    /** v7.16 带数值的一行滑块：拖动时实时发指令（圆屏立刻变），标题右侧显示当前值 */
+    private fun sliderRow(title: String, min: Int, max: Int, step: Int,
+                          get: () -> Int, unit: String, onChange: (Int) -> Unit): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(2)) }
+        val t = label("", 14f, TEXT)
+        box.addView(t)
+        val sb = SeekBar(this).apply {
+            this.max = (max - min) / step
+            progress = ((get() - min) / step).coerceIn(0, this.max)
+            progressTintList = ColorStateList.valueOf(PINK)
+            thumbTintList = ColorStateList.valueOf(PINK)
+            progressBackgroundTintList = ColorStateList.valueOf(STROKE)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
+                    if (fromUser) onChange(min + p * step)
+                }
+                override fun onStartTrackingTouch(s: SeekBar) {}
+                override fun onStopTrackingTouch(s: SeekBar) {}
+            })
+        }
+        box.addView(sb, lpMatch(top = 0, bottom = 2))
+        refreshers += { t.text = "$title  ${get()}$unit" }
+        return box
+    }
+
     /** 圆屏显示：小地图开关、风格、夜间配色、清爽模式、行程环、弯道上色、走过的路线、预判 */
     private fun mapSection(card: LinearLayout) {
         card.addView(settingRow("显示小地图", "关掉后圆屏只显示大箭头", toggle({ MapFeeder.enabled }) { MapFeeder.setEnabled(it) }))
@@ -775,6 +805,9 @@ class MainActivity : AppCompatActivity() {
             addView(textLink("更换") { showThemePicker() })
         }
         card.addView(settingRow("地图风格", null, themeCtl, themeSub))
+        // v7.18 白昼 / 夜色 的底图细节：极简（无字）或高德原生（POI 文字 + 楼块）
+        card.addView(settingRow("地图信息（POI / 路名 / 楼块）", "对所有主题生效：打开＝底图带高德标注层（POI 图标、道路名、地名）和俯视楼块，重上色后这些信息仍然保留；关掉＝只要路面 / 水面 / 绿地的干净色块，取图更快、更省流量。切换会自动重新取图",
+            toggle({ MapFeeder.mapDetail }) { MapFeeder.setMapDetail(it) }))
         var shownTheme = -1
         refreshers += {
             themeSub.text = MapFeeder.themeName()
@@ -794,6 +827,33 @@ class MainActivity : AppCompatActivity() {
         // v8.0 行程环
         card.addView(settingRow("路程进度环", "最外圈绿环，走过的变灰；快到路口时换成转弯倒计时",
             toggle({ MapFeeder.progress }) { MapFeeder.setProgress(it) }))
+        card.addView(divider(top = 12))
+        // v7.16 屏幕 HUD：状态标签统一成左右两条竖轨，透明度和显示都能在这里调
+        card.addView(subhead("屏幕 HUD", top = 10))
+        card.addView(settingRow("状态标签", "手机电量 / 板子电量 / GPS / AUTO；统一排在屏幕左右两条竖轨上",
+            toggle({ MapFeeder.hudShow }) { MapFeeder.setHudShow(it) }))
+        card.addView(sliderRow("标签透明度", 0, 100, 5, { MapFeeder.hudAlpha }, "%") { MapFeeder.setHudAlpha(it) })
+        card.addView(note("往右更透（地图透出来更多），往左更实（小字更清楚）；车速、行程行、车道底板跟着一起变"))
+        card.addView(divider(top = 12))
+        card.addView(subhead("外圈进度环", top = 10))
+        card.addView(sliderRow("粗细", 3, 16, 1, { MapFeeder.ringThick }, "px") { MapFeeder.setRingThick(it) })
+        card.addView(sliderRow("透明度", 0, 100, 10, { MapFeeder.ringAlpha }, "%") { MapFeeder.setRingAlpha(it) })
+        card.addView(note("环压在地图上，细一点不挡路；透明度 100% 是不透明，0% 完全看不见"))
+        card.addView(divider(top = 12))
+        // v7.22.3 两侧圆标：左边圆形车速表、右边红绿灯标，大小和透明度各自独立（固件 v7.22.2+）
+        card.addView(subhead("两侧圆标", top = 10))
+        card.addView(sliderRow("车速表大小", 60, 130, 5, { MapFeeder.speedSize }, "%") { MapFeeder.setSpeedSize(it) })
+        card.addView(sliderRow("车速表透明度", 0, 100, 10, { MapFeeder.speedAlpha }, "%") { MapFeeder.setSpeedAlpha(it) })
+        card.addView(sliderRow("红绿灯标大小", 60, 130, 5, { MapFeeder.lightSize }, "%") { MapFeeder.setLightSize(it) })
+        card.addView(sliderRow("红绿灯标透明度", 0, 100, 10, { MapFeeder.lightAlpha }, "%") { MapFeeder.setLightAlpha(it) })
+        card.addView(note("大小 = 半径百分比（100% 是出厂尺寸）。想让地图多露一点就往小、往透调"))
+        card.addView(divider(top = 12))
+        // v7.17 路口放大卡：进路口前在屏幕上方弹一张放大的路口图
+        card.addView(subhead("路口放大卡", top = 10))
+        card.addView(segmented(listOf(2 to "自动", 1 to "板子自绘", 0 to "关闭"),
+            { MapFeeder.junction }) { MapFeeder.setJunction(it) })
+        card.addView(note("自动：高德有放大图就用高德的（最准），没有就用板子自己画的；" +
+            "「板子自绘」只用板子那张（任何主题配色一致）"))
         card.addView(divider())
         // v4.8 清爽模式
         card.addView(settingRow("清爽模式", "只留车速和转弯，不显示红绿灯、电子眼等", toggle({ MapFeeder.clean }) { MapFeeder.setClean(it) }))
@@ -814,7 +874,8 @@ class MainActivity : AppCompatActivity() {
     private fun mapSummary(): String =
         if (!MapFeeder.enabled) "小地图已关闭，只显示大箭头"
         else MapFeeder.themeName() + " · " + (if (MapFeeder.nightNow) "夜间" else "白天") + "配色" +
-            (if (MapFeeder.clean) " · 清爽" else "") + (if (MapFeeder.progress) " · 进度环" else "")
+            (if (MapFeeder.clean) " · 清爽" else "") + (if (MapFeeder.progress) " · 进度环" else "") +
+            (if (MapFeeder.hudShow) " · HUD ${MapFeeder.hudAlpha}%" else " · 无标签")
 
     /** v3.8 导航语音：高德自带 / 手机系统语音（可选引擎、声音、语速、音调、试听）；v4.1 推荐免费 AI 语音引擎 */
     @Suppress("DEPRECATION")
@@ -962,7 +1023,8 @@ class MainActivity : AppCompatActivity() {
                 if (pkgId != 0) pkgId else resources.getIdentifier("theme_$t", "drawable", packageName)
             }
         }
-        if (id != 0) iv.setImageResource(id)
+        if (t == MapFeeder.THEME_DAY || t == MapFeeder.THEME_NIGHT) iv.setImageDrawable(uiThemePreview(t))
+        else if (id != 0) iv.setImageResource(id)
         else iv.setImageDrawable(themePreview(t))
     }
 
@@ -980,6 +1042,8 @@ class MainActivity : AppCompatActivity() {
         intArrayOf(0x0863, 0x29AA, 0x08C4, 0x08A6, 0xFD80), // 9 寻宝罗盘
         intArrayOf(0x5B08, 0x8C50, 0x3285, 0x29E8, 0x073F), // 10 卫星
         intArrayOf(0x0000, 0x0000, 0x0000, 0x0000, 0xFFF0), // 11 龙珠雷达
+        intArrayOf(0x6B4B, 0xD698, 0x3AE6, 0x2A4B, 0x3EDD), // 12 白昼通透（高德矢量底图原色）
+        intArrayOf(0x1924, 0x5AEB, 0x1123, 0x1105, 0xF609), // 13 夜色深邃（同一张底图压暗偏冷）
     )
 
     private fun rgb565(c: Int): Int {
@@ -1038,6 +1102,121 @@ class MainActivity : AppCompatActivity() {
         return BitmapDrawable(resources, out)
     }
 
+    /** v7.19 白昼通透 / 夜色深邃 的缩略图：照宣传图那张界面画 —— 圆底 + 海岸 +
+     *  道路 + 路线 + 外层进度环 + 圆形车速表 + 底部行程胶囊。之前的配色色块太丑了。 */
+    private fun uiThemePreview(t: Int): BitmapDrawable {
+        val size = 220
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val pal = THEME_PALETTE[t.coerceIn(0, THEME_PALETTE.size - 1)]
+        val bg = rgb565(pal[0]); val road = rgb565(pal[1]); val park = rgb565(pal[2])
+        val water = rgb565(pal[3]); val route = rgb565(pal[4])
+
+        fun mix(a: Int, b: Int, k: Float) = Color.rgb(
+            (Color.red(a) * (1 - k) + Color.red(b) * k).toInt(),
+            (Color.green(a) * (1 - k) + Color.green(b) * k).toInt(),
+            (Color.blue(a) * (1 - k) + Color.blue(b) * k).toInt()
+        )
+        fun stroke(w: Float, col: Int) {
+            p.style = Paint.Style.STROKE; p.strokeWidth = w; p.strokeCap = Paint.Cap.ROUND
+            p.strokeJoin = Paint.Join.ROUND; p.color = col
+        }
+
+        c.save()
+        c.clipPath(Path().apply { addCircle(110f, 110f, 106f, Path.Direction.CW) })
+
+        p.style = Paint.Style.FILL; p.color = bg
+        c.drawRect(0f, 0f, 220f, 220f, p)
+
+        // 左下海岸水面、右上沙洲绿地
+        p.color = water
+        c.drawPath(Path().apply {
+            moveTo(-10f, 112f)
+            cubicTo(44f, 100f, 70f, 152f, 56f, 230f)
+            lineTo(-10f, 230f); close()
+        }, p)
+        p.color = park
+        c.drawPath(Path().apply {
+            moveTo(150f, -10f)
+            cubicTo(198f, 4f, 212f, 56f, 230f, 92f)
+            lineTo(230f, -10f); close()
+        }, p)
+
+        // 道路（暗边 + 路面）
+        val roadEdge = mix(bg, Color.BLACK, 0.25f)
+        stroke(11f, roadEdge); c.drawLine(-10f, 162f, 230f, 76f, p)
+        stroke(8f, road);      c.drawLine(-10f, 162f, 230f, 76f, p)
+        stroke(10f, roadEdge); c.drawLine(150f, -10f, 118f, 230f, p)
+        stroke(7f, road);      c.drawLine(150f, -10f, 118f, 230f, p)
+
+        // 导航路线（黑描边 + 主题色）
+        val rt = Path().apply {
+            moveTo(86f, 232f)
+            cubicTo(88f, 192f, 110f, 170f, 110f, 132f)
+            lineTo(110f, 30f)
+        }
+        stroke(17f, Color.argb(150, 0, 0, 0)); c.drawPath(rt, p)
+        stroke(11f, route); c.drawPath(rt, p)
+
+        // 外圈进度环：v7.22 和固件对齐 —— 左右两条独立的半环，上下各留一个缺口，
+        // 左半是行程（绿）、右半是电量（青），底轨也断成同样两段，中间不连通。
+        // 固件角度以 12 点为 0°、顺时针为正；Android 的 drawArc 以 3 点为 0°，所以减 90°。
+        p.style = Paint.Style.STROKE; p.strokeWidth = 5f; p.strokeCap = Paint.Cap.ROUND
+        val ringBox = RectF(10f, 10f, 210f, 210f)
+        val trackCol = Color.argb(60, Color.red(route), Color.green(route), Color.blue(route))
+        p.color = trackCol
+        c.drawArc(ringBox, 12f - 90f, 142f, false, p)     // 底轨右段 12°→154°
+        c.drawArc(ringBox, 206f - 90f, 142f, false, p)    // 底轨左段 206°→348°
+        p.color = Color.rgb(63, 185, 80)                  // 左：行程 62%
+        c.drawArc(ringBox, 206f - 90f, 142f * 0.62f, false, p)
+        p.color = Color.rgb(38, 166, 154)                 // 右：电量 78%
+        c.drawArc(ringBox, 12f - 90f, 142f * 0.78f, false, p)
+
+        // 顶部深色渐变遮罩
+        p.style = Paint.Style.FILL
+        p.shader = LinearGradient(0f, 0f, 0f, 92f, Color.argb(155, 0, 0, 0), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, 220f, 92f, p)
+        p.shader = null
+
+        // 转向箭头
+        stroke(9f, Color.WHITE)
+        c.drawPath(Path().apply { moveTo(102f, 96f); lineTo(102f, 56f); lineTo(130f, 56f) }, p)
+        p.style = Paint.Style.FILL; p.color = Color.WHITE
+        c.drawPath(Path().apply { moveTo(144f, 56f); lineTo(124f, 45f); lineTo(124f, 67f); close() }, p)
+
+        // 圆形毛玻璃车速表
+        p.style = Paint.Style.FILL; p.color = Color.argb(125, 0, 0, 0)
+        c.drawCircle(58f, 130f, 27f, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.4f; p.color = Color.argb(60, 255, 255, 255)
+        c.drawCircle(58f, 130f, 27f, p)
+        p.style = Paint.Style.FILL; p.color = Color.WHITE; p.textAlign = Paint.Align.CENTER
+        p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 16f
+        c.drawText("58", 58f, 134f, p)
+        p.textSize = 6.5f; p.alpha = 235
+        c.drawText("km/h", 58f, 145f, p)
+        p.alpha = 255
+
+        // 右下限速圈
+        p.style = Paint.Style.FILL; p.color = Color.WHITE
+        c.drawCircle(163f, 124f, 14f, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 3.2f; p.color = Color.rgb(214, 48, 49)
+        c.drawCircle(163f, 124f, 14f, p)
+        p.style = Paint.Style.FILL; p.color = Color.BLACK; p.textSize = 11f
+        c.drawText("60", 163f, 129f, p)
+
+        // 底部行程胶囊
+        p.style = Paint.Style.FILL; p.color = Color.argb(130, 0, 0, 0)
+        c.drawRoundRect(RectF(50f, 166f, 170f, 196f), 15f, 15f, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f; p.color = Color.argb(55, 255, 255, 255)
+        c.drawRoundRect(RectF(50f, 166f, 170f, 196f), 15f, 15f, p)
+        p.style = Paint.Style.FILL; p.color = Color.WHITE; p.textSize = 9.5f
+        c.drawText("14分 · 6.2 km", 110f, 187f, p)
+
+        c.restore()
+        return BitmapDrawable(resources, bmp)
+    }
+
     private fun showThemePicker() {
         val dlg = android.app.Dialog(this, if (NavStyle.night) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
         // 读取当前窗口系统栏与显示挖孔尺寸，初始化安全留白（避开状态栏和底部三大金刚键）
@@ -1076,7 +1255,7 @@ class MainActivity : AppCompatActivity() {
 
         // 标题
         root.addView(label("小地图风格", 22f, TEXT, bold = true))
-        root.addView(label("12 种风格。有实拍预览的风格显示圆屏实图，其余为配色示意；切换后手机会按对应风格重新抓图，圆屏需 v7.12.11 或更新固件。", 12f, SUB).apply {
+        root.addView(label("14 种风格。前两套是宣传图那套界面（白昼通透 / 夜色深邃），显示的是缩略示意图；其余为配色示意；切换后手机会按对应风格重新抓图，圆屏需 v7.12.11 或更新固件。", 12f, SUB).apply {
             setPadding(0, dp(4), 0, dp(12))
         })
         // 卡片网格（两列）

@@ -21,6 +21,7 @@ import com.amap.api.navi.model.NaviInfo
 import com.amap.api.services.core.ServiceSettings
 import java.lang.reflect.Proxy
 import java.util.Calendar
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -144,6 +145,8 @@ object NaviBridge {
     /** 路口放大图去重：上一次推给圆屏的那张图的指纹 / 时间 */
     private var lastCrossFingerprint = ""
     private var lastCrossAt = 0L
+    /** 诊断：已经打印过的回调名，避免刷屏 */
+    private val seenCb = java.util.Collections.synchronizedSet(HashSet<String>())
     private var newLaneApi = false
     private var lastLaneMsg = ""
     private var lastRoadText = ""
@@ -197,6 +200,7 @@ object NaviBridge {
             n.addAMapNaviListener(l)
             navi = n
             listener = l
+            requestCrossImage(300, 192)
         } catch (e: Exception) {
             arrivalSession.cancel(epoch)
             lastInfo = "导航初始化失败：${e.message}"
@@ -209,6 +213,26 @@ object NaviBridge {
         usingComponent = false
         return navi
     }
+
+    /**
+     * 告诉高德引擎「路口放大图要多大」。
+     *
+     * 不用 AMapNaviView 自带的路口图控件时，SDK 不会自己去问这个尺寸 —— 引擎拿着 0×0
+     * 去请求实景图，服务端直接不返回，于是 `showCross` 一次都不会回调（用户看到的
+     * 就是「高德原生的路口放大一直弹不出来」）。这里按官方给的 25:16 比例设 300×192，
+     * 足够圆屏缩到 150×96，也够手机上的大卡看。
+     */
+    private fun requestCrossImage(w: Int, h: Int) {
+        try {
+            val c = Class.forName("com.autonavi.amap.navicore.AMapNaviCoreManager")
+            c.getMethod("setCrossImageSize", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .invoke(null, w, h)
+            android.util.Log.i("MotoNavCb", "setCrossImageSize $w x $h ok")
+        } catch (e: Throwable) {
+            android.util.Log.w("MotoNavCb", "setCrossImageSize 失败: ${e.message}")
+        }
+    }
+
 
     /** v3.0 退出自己的导航界面：停止导航，圆屏回到待机 */
     fun exitNavi() {
@@ -529,13 +553,21 @@ object NaviBridge {
         val km = if (remainM >= 1000) "%.1fkm".format(remainM / 1000.0) else "${remainM}m"
         val cal = Calendar.getInstance().apply { add(Calendar.SECOND, remainS) }
         val eta = "%02d:%02d".format(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
+        // v7.18 底部胶囊照宣传图：路名 · 14分 · 6.2 km（原来那一长串到达时间+红绿灯太挤）
+        val mins = max(1, (remainS + 59) / 60)
+        val shortRoad = when {
+            dir == "A" -> "终点"
+            curRoad.isNotBlank() -> curRoad
+            nextRoad.isNotBlank() -> nextRoad
+            else -> ""
+        }
         val bottom = buildString {
-            append("$km · ${eta}到达")
-            if (lights > 0) append(" · ${lights}个红绿灯")
+            if (shortRoad.isNotBlank()) append("$shortRoad · ")
+            append("${mins}分 · $km")
         }
         if (bottom != lastBottomText) {
             lastBottomText = bottom
-            sendText(1, bottom, BOTTOM_MAX_W, 19f, 15f)
+            sendText(1, bottom, BOTTOM_MAX_W, 21f, 16f)
         }
         // 圆屏按实际米数推进行程环；底部文字继续由原来的格式控制精度。
         val rm = max(0, remainM)
@@ -619,18 +651,59 @@ object NaviBridge {
 
     // 文字图片最大宽度（像素）：配合圆屏固件 v1.7.1 的排版，保证不碰到外圈
     private const val ROAD_MAX_W = 290
-    private const val BOTTOM_MAX_W = 240
+    // v8.3.54 底部「路名 · 分 · km」整行放大一号（19→21），宽度上限跟着放，否则长路名会被压回 15px
+    private const val BOTTOM_MAX_W = 228
 
     private fun sendText(slot: Int, text: String, maxW: Int, size: Float, minSize: Float) {
         val img = TextImage.render(text, maxW, size, minSize)
+        // 底部那行的实际像素宽高（排查「胶囊太大被固件丢掉」「长路名被截断」用）
+        if (slot == 1) android.util.Log.i("MotoNavMap", "bottom w=${img?.w} h=${img?.h} t=$text")
         if (img == null) BleLink.sendImage(slot, 0, 0, ByteArray(0))
         else BleLink.sendImage(slot, img.w, img.h, img.data)
     }
 
     // ================= v1.7：车速 =================
 
+    // ================= v7.23：车速去抖 =================
+    // AMapNaviLocation.speed 是"定位解算出来的速度"，静止时也不是恒 0：多径、钟漂、
+    // 解算残余会让它在 0.3~2.5 km/h 之间抖，直接 roundToInt 摊到表上就是
+    // 「车停着，数字却一直在 0/1/2 之间跳」。四级处理，只作用于显示与下发：
+    //   1) 死区：低于 SPD_DEAD_KMH 一律当 0（摩托车不可能以 2 km/h 巡航）
+    //   2) 停住快照：连续 2 帧落进死区，直接判停、EMA 清零 —— 刹停后立刻归零不留残影
+    //   3) 不对称 EMA：升速 0.85 跟得紧，降速 0.55 慢半拍 —— 加速不迟钝、抖动被抹平
+    //   4) 迟滞：显示值只在变化 ≥ SPD_HYST 时才更新，剩下的 ±1 抖动被吃掉
+    // 内部判定（航向是否够快、测速牌触发距离）仍用原始值，不引入额外滞后。
+    private const val SPD_DEAD_KMH = 2.6f
+    private const val SPD_HYST = 2
+    private var spdEma = 0f
+    private var spdShown = -1
+    private var spdZeroRun = 0
+    private var lastHdgLog = 0L
+
+    private fun smoothSpeed(rawF: Float): Int {
+        val raw = if (rawF.isFinite() && rawF > 0f) rawF else 0f
+        val f = if (raw < SPD_DEAD_KMH) 0f else raw
+        spdZeroRun = if (f == 0f) spdZeroRun + 1 else 0
+        if (spdZeroRun >= 2) {
+            spdEma = 0f                                  // 连续两帧没速度：直接判停
+        } else {
+            spdEma += (f - spdEma) * (if (f > spdEma) 0.85f else 0.55f)
+            if (spdEma < 0.5f) spdEma = 0f               // 别让 0.2 这种尾巴一直往下磨
+        }
+        val v = spdEma.roundToInt().coerceAtLeast(0)
+        val cur = spdShown
+        spdShown = when {
+            cur < 0 -> v                                 // 第一帧
+            v == 0 -> 0                                  // 停了立刻归零
+            abs(v - cur) >= SPD_HYST -> v
+            else -> cur
+        }
+        return spdShown
+    }
+
     private fun onLocation(loc: AMapNaviLocation, epoch: Long) {
-        val kmh = loc.speed.roundToInt().coerceAtLeast(0)
+        val kmhRaw = loc.speed.roundToInt().coerceAtLeast(0)   // 给内部判定用，保持原行为
+        val kmh = smoothSpeed(loc.speed)                        // 显示 / 下发 / 轨迹都用去抖后的
         speedKmhNow = kmh
         uiSpeed = kmh                                                            // v3.0
         val c = loc.coord
@@ -663,6 +736,8 @@ object NaviBridge {
                 //   3. 上次的有效方向：起步那一两秒不要归零重来。
                 // 绝对不能用的：AMap 11.x 的 loc.bearing，那是**定位/设备朝向**；
                 // 也不用陀螺仪/native ROTATION_VECTOR 去猜——那正是"跟着手机摆放偏"的根源。
+                // v8.3.41 方向链路整体回退到仓库版本（v7.23.1 的单位换算、GPS 参照校验、
+                // 静止保持全部撤掉），只保留只读的诊断日志。
                 val mps = loc.speed.toDouble()
                 // roadBearing 的两个坑：
                 //   a) 未匹配/未初始化时是 -1（个别版本给 0），0 是正北 —— 直接采信会把箭头
@@ -689,15 +764,26 @@ object NaviBridge {
                 val bearing = when {
                     trustSnap -> snap!!.heading
                     roadOk -> roadB                              // SDK 的道路方向（和原版同源）
-                    course != null && kmh >= COURSE_MIN_KMH -> course
+                    course != null && kmhRaw >= COURSE_MIN_KMH -> course
                     else -> CourseHeading.lastOrNull() ?: lastGoodBearing
                 }
                 lastGoodBearing = bearing
-                MapFeeder.onLocation(c.latitude, c.longitude, bearing, kmh)       // v2.0 小地图
+                // v7.23 方向诊断：同一时刻把四个候选值都打出来，定位「板子反 180°」
+                if (epoch - lastHdgLog >= 2000) {
+                    lastHdgLog = epoch
+                    android.util.Log.i("MotoNavHdg",
+                        "pick=${bearing.roundToInt()} snap=${snap?.heading?.roundToInt()} " +
+                        "road=${if (roadOk) roadB.roundToInt() else -1} course=${course?.roundToInt() ?: -1} " +
+                        "loc=${loc.bearing.roundToInt()} kmh=$kmhRaw trustSnap=$trustSnap susp=$snapSuspect")
+                }
+                // 给地图的方向链路仍然用原始速度（和仓库版本一致），显示才用去抖值
+                MapFeeder.onLocation(c.latitude, c.longitude, bearing, kmhRaw)   // v2.0 小地图
             }
             val m = "#v,$kmh"
             if (m != lastSpeedMsg) {
                 lastSpeedMsg = m
+                // 只在变化时打一行：静止时应该完全不刷，动起来才刷（排查"停着也一直变"用）
+                android.util.Log.i("MotoNavSpeed", "v=$kmh raw=${loc.speed}")
                 BleLink.send(m)
             }
         }
@@ -873,6 +959,9 @@ object NaviBridge {
         val bmp = (Refl.call(obj, "getBitmap").second as? Bitmap)
             ?: (fieldOf(obj, "bitmap") as? Bitmap)
             ?: (fieldOf(obj, "mBitmap") as? Bitmap)
+            // showModeCross 给的是 AMapModelCross，没有 getBitmap，只有 getPicBuf1() 的原始图
+            ?: decodeModelCross(obj)
+        android.util.Log.i("MotoNavCb", "cross obj=${obj.javaClass.simpleName} bmp=${bmp?.width}x${bmp?.height}")
         if (bmp != null) {
             uiCrossBitmap = bmp
             handler.post { onCrossUpdate?.invoke(bmp) }
@@ -887,6 +976,21 @@ object NaviBridge {
                 CrossFeeder.sendCross(bmp)
             }
         }
+    }
+
+    /** showModeCross 的载荷是 AMapModelCross：只有 getPicBuf1() 的原始图字节，没有 getBitmap()。
+     *  高德 11.x 在城市里大量走「模型图」这条回调（showCross 实景图反而少），
+     *  以前只认 getBitmap，模型图一律被丢掉 —— 圆屏就永远等不到高德的放大图。 */
+    private fun decodeModelCross(obj: Any): Bitmap? {
+        val bytes = (Refl.call(obj, "getPicBuf1").second as? ByteArray)
+            ?: (fieldOf(obj, "picBuf1") as? ByteArray)
+            ?: return null
+        if (bytes.isEmpty()) return null
+        val magic = if (bytes.size >= 4)
+            String.format("%02X%02X%02X%02X", bytes[0], bytes[1], bytes[2], bytes[3]) else "?"
+        val bmp = try { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) } catch (_: Throwable) { null }
+        android.util.Log.i("MotoNavCb", "modelCross ${bytes.size}B magic=$magic bmp=${bmp?.width}x${bmp?.height}")
+        return bmp
     }
 
     /** 放大图的廉价指纹：尺寸 + 三个采样点的颜色，足够区分"换了个路口"和"同一张又回调一次" */
@@ -931,6 +1035,10 @@ object NaviBridge {
             try {
                 if (method.name !in listOf("hashCode","equals","toString") && !arrivalSession.isOpen(epoch))
                     return@newProxyInstance defaultValue(method.returnType)
+                // 诊断：把 SDK 实际回调过的接口名各打一次，用来确认「路口放大图到底有没有回调」
+                // （showCross 一次都没有 = 引擎压根没下发，跟推图链路无关）
+                if (method.name !in listOf("hashCode","equals","toString") && seenCb.add(method.name))
+                    android.util.Log.i("MotoNavCb", "cb ${method.name} argc=${args?.size ?: 0}")
                 when (method.name) {
                     "onStartNavi" -> if (usingComponent) {
                         val type = (args?.getOrNull(0) as? Number)?.toInt() ?: 0

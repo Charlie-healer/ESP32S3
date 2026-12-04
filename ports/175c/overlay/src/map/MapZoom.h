@@ -32,13 +32,21 @@ static inline float mapRotNormalize(float deg) {
   return deg;
 }
 
-// The AUTO pill is drawn at the bottom-right of the map when manual rotation
+// The AUTO pill is drawn at the top of the left HUD rail when manual rotation
 // is active. This is the only persistent map button; zoom/rotation themselves
 // are the long-press drag gesture.
 static inline bool mapAutoButtonHit(int x, int y) {
   if (!mapRotManual) return false;
+#if HUD_UNIFIED
+  // v7.22.1 AUTO 从左轨第二行搬走；v7.22.3 挪到圆屏最顶部居中（bx=CX-29, y=6）。
+  // 命中区必须跟着绘制位置走 —— 以前写死在右下角 (CX+112, 414)，点左上/顶部的 AUTO 完全没反应。
+  const int bw = 58;
+  const int cx = CX, cy = 6 + HUD_CHIP_H / 2;
+  return abs(x - cx) <= bw / 2 + 8 && abs(y - cy) <= HUD_CHIP_H / 2 + 8;
+#else
   const int cx = CX + 112, cy = 414;
   return abs(x - cx) <= 58 && abs(y - cy) <= 18;
+#endif
 }
 
 static inline void mapZoomLoad() {

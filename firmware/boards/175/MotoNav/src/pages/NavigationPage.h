@@ -4,7 +4,11 @@
 TurnRingMotion turnRingMotion;
 uint32_t ringAnimationDrawAt = 0;
 void updateRingTarget() {
-  bool hasRing = (navDir != "S") && navDist <= STAGE_FAR_M;
+  // v7.22.9 只有「真正的一段转向」才点亮倒计时环：方向为空、到达(A)、或还没有距离(0) 都不算。
+  // 以前只看 navDir != "S"，于是刚开机 / 刚过路口 / 收到 "A,0" 时 navDist=0 会算出 target=1，
+  // 整圈黄色一下子铺满 —— 用户看到的就是「一开始黄满，转个弯才变成绿色一点点在长」。
+  bool hasRing = navDir.length() && navDir != "S" && navDir != "A" &&
+                 navDist > 0 && navDist <= STAGE_FAR_M;
   float target = hasRing ? (float)(STAGE_FAR_M - navDist) / STAGE_FAR_M : 0;
   const uint32_t now = millis();
   turnRingMotion.update(ringShown, target, navDir != ringDir || !ringActive || !hasRing, now);

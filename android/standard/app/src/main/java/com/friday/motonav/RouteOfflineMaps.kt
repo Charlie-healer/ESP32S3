@@ -12,7 +12,7 @@ class RouteOfflineMaps(private val ctx: Context, val frame: MapGeo.Frame, val pl
                        private val foregroundBusy: () -> Boolean,
                        private val onReady: (RouteMapPlan.Node) -> Unit = {}, private val buildings: Boolean=false, private val style: Int=MapStylePolicy.VICE_CITY) {
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "route-offline").apply { priority=Thread.MIN_PRIORITY; isDaemon=true } }
-    private val dir = File(ctx.filesDir, "route_maps/${MapStylePolicy.cacheKey(style,buildings)}/${frame.refLat}_${frame.refLng}").apply { mkdirs() }
+    private val dir = File(ctx.filesDir, "route_maps/${MapStylePolicy.cacheKey(style,buildings,MapFeeder.mapDetail)}/${frame.refLat}_${frame.refLng}").apply { mkdirs() }
     private val ready = BooleanArray(plan.nodes.size)
     @Volatile private var closed = false
     @Volatile private var target = 0
@@ -25,14 +25,14 @@ class RouteOfflineMaps(private val ctx: Context, val frame: MapGeo.Frame, val pl
         val f=baseFile(node)
         return try {
             if(!f.isFile || f.length() !in 17..480000)null
-            else f.readBytes().takeIf{!RasterPacket.isBuilding(it) && RasterPacket.valid(it,frame.id,(node.x-1200).roundToInt(),(node.y+1200).roundToInt())}
+            else f.readBytes().takeIf{!RasterPacket.isBuilding(it) && RasterPacket.valid(it,frame.id,(node.x-MapFeeder.HALF).roundToInt(),(node.y+MapFeeder.HALF).roundToInt())}
         }catch(_:IOException){null}
     }
     private fun storeBase(node: RouteMapPlan.Node,bytes: ByteArray) {
         if(closed)return
         if(readBase(node)!=null)return
         val plain=RasterPacket.forLegacy(bytes)
-        if(!RasterPacket.valid(plain,frame.id,(node.x-1200).roundToInt(),(node.y+1200).roundToInt()))throw IOException("普通地图包不完整")
+        if(!RasterPacket.valid(plain,frame.id,(node.x-MapFeeder.HALF).roundToInt(),(node.y+MapFeeder.HALF).roundToInt()))throw IOException("普通地图包不完整")
         val target=baseFile(node);target.parentFile?.mkdirs()
         if((target.parentFile?.usableSpace ?: 0L)<32L*1024*1024)throw IOException("手机存储空间不足")
         if(File(ctx.filesDir,"route_maps").walkTopDown().filter{it.isFile}.sumOf{it.length()}>512L*1024*1024)throw IOException("离线地图缓存已达 512 MB")
@@ -47,7 +47,7 @@ class RouteOfflineMaps(private val ctx: Context, val frame: MapGeo.Frame, val pl
             if (!f.isFile || f.length() !in 17..480000) return@synchronized null
             val b=f.readBytes()
             if(buildings!=RasterPacket.isBuilding(b))return@synchronized null
-            if (!RasterPacket.valid(b, frame.id, (node.x-1200).roundToInt(), (node.y+1200).roundToInt())) {
+            if (!RasterPacket.valid(b, frame.id, (node.x-MapFeeder.HALF).roundToInt(), (node.y+MapFeeder.HALF).roundToInt())) {
                 f.delete(); null
             } else b
         } catch (_: IOException) { null }
@@ -56,7 +56,7 @@ class RouteOfflineMaps(private val ctx: Context, val frame: MapGeo.Frame, val pl
         if (closed) return@synchronized
         if(buildings && readBase(node)==null)storeBase(node,bytes)
         if(buildings!=RasterPacket.isBuilding(bytes))throw IOException("楼块尚未准备完整，普通地图继续显示")
-        if (!RasterPacket.valid(bytes, frame.id, (node.x-1200).roundToInt(), (node.y+1200).roundToInt())) throw IOException("离线底图校验失败")
+        if (!RasterPacket.valid(bytes, frame.id, (node.x-MapFeeder.HALF).roundToInt(), (node.y+MapFeeder.HALF).roundToInt())) throw IOException("离线底图校验失败")
         if (dir.usableSpace < 32L*1024*1024) throw IOException("手机存储空间不足")
         // 活跃路线不淘汰；空间上限达到时明确提示，不能悄悄把已离线的前方地图删除。
         val root=File(ctx.filesDir,"route_maps")
@@ -79,12 +79,12 @@ class RouteOfflineMaps(private val ctx: Context, val frame: MapGeo.Frame, val pl
                 val index=(wanted..ready.lastIndex).firstOrNull { !ready[it] }
                     ?: (0 until wanted).firstOrNull { !ready[it] }
                 val count=ready.count { it }
-                if (index==null) { status="沿线底图已全部离线：$count/${ready.size} 块（2 米/像素）"; return@execute }
+                if (index==null) { status="沿线底图已全部离线：$count/${ready.size} 块（1.5 米/像素）"; return@execute }
                 status="沿线离线地图：$count/${ready.size} 块，正在下载第 ${index+1} 块"
                 val node=plan.nodes[index]
                 try {
                     if (read(node)!=null) { ready[index]=true; onReady(node); continue }
-                    val r=AmapSdkRaster.build(frame,node.x,node.y,1200.0,makePreview=false,
+                    val r=AmapSdkRaster.build(frame,node.x,node.y,MapFeeder.HALF,makePreview=false,
                         shouldCancel={ closed || foregroundBusy() },includeBuildings=buildings,style=style,
                         onBaseReady=if(buildings)({base->storeBase(node,base);onReady(node)})else null)
                     if (closed) return@execute

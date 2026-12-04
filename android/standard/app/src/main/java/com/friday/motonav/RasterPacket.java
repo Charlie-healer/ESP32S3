@@ -4,7 +4,9 @@ import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 import java.util.zip.Deflater;
 
-/** 离线包只接收完整的 1200×1200、2 米普通地图，传输时支持 Deflate 压缩与重叠区 XOR 差分编码。 */
+/** 离线包只接收完整的 1200×1200 普通地图（比例尺见 [AmapSdkRaster.MM]），传输时支持 Deflate 压缩与重叠区 XOR 差分编码。
+ *  v8.3.56 之前这里把 mm 写死成 2000：改成 1.5 米/像素后所有包都被 valid() 判为不合法，
+ *  底图再也发不出去（圆屏停在旧图，路线却还在更新 —— 用户看到的就是「路线跑到路外面」）。 */
 public final class RasterPacket {
     public static final int FLAG_PALETTE = 0x8000;
     public static final int FLAG_BUILDINGS = AmapBuildings.FLAG;
@@ -13,7 +15,7 @@ public final class RasterPacket {
     public static final int MM_MASK = 0x0FFF;
 
     public static boolean isBuilding(byte[] b) {
-        return b != null && b.length >= 16 && (u16(b, 14) & (FLAG_PALETTE | FLAG_BUILDINGS | MM_MASK)) == (2000 | FLAG_BUILDINGS);
+        return b != null && b.length >= 16 && (u16(b, 14) & (FLAG_PALETTE | FLAG_BUILDINGS | MM_MASK)) == (AmapSdkRaster.MM | FLAG_BUILDINGS);
     }
 
     public static boolean isDeflated(byte[] b) {
@@ -28,8 +30,8 @@ public final class RasterPacket {
     public static byte[] forLegacy(byte[] b) {
         if (!isBuilding(b) || isDeflated(b) || isDelta(b)) return b;
         byte[] out = b.clone();
-        out[14] = (byte) 2000;
-        out[15] = (byte) (2000 >>> 8);
+        out[14] = (byte) AmapSdkRaster.MM;
+        out[15] = (byte) (AmapSdkRaster.MM >>> 8);
         for (int p = 16; p < out.length; ) {
             int v = out[p] & 255;
             if ((v & 15) > 3) out[p] = (byte) ((v & 240) | (v & 2));
@@ -65,7 +67,7 @@ public final class RasterPacket {
     public static boolean valid(byte[] b, int frame, int x, int y) {
         if (b == null || b.length < 17 || b.length > 480000 || u16(b, 0) != frame || i32(b, 2) != x || i32(b, 6) != y ||
             u16(b, 10) != 1200 || u16(b, 12) != 1200 ||
-            (u16(b, 14) != 2000 && u16(b, 14) != (2000 | FLAG_BUILDINGS) && u16(b, 14) != (2000 | FLAG_PALETTE))) return false;
+            (u16(b, 14) != AmapSdkRaster.MM && u16(b, 14) != (AmapSdkRaster.MM | FLAG_BUILDINGS) && u16(b, 14) != (AmapSdkRaster.MM | FLAG_PALETTE))) return false;
         if ((u16(b, 14) & FLAG_PALETTE) != 0 && !hasPalette(b)) return false;
         int pos = hasPalette(b) ? 48 : 16, pixels = 0;
         while (pos < b.length && pixels < 1440000) {

@@ -69,6 +69,42 @@ bool fastFlushOn = true;          // v2.6 快速刷屏
 #define CX 233
 #define RING_R 222
 
+// ===== v7.16 进度环的运行时参数（手机可调：#RING）=====
+// 粗细/透明度从编译期常量改成变量，1.75C 用；175 通用板不接手机设置时就是默认值，
+// 和以前完全一致（10px 弧宽 → 底轨 ±5、行程环 ±2）。
+#ifndef RING_THICK_DEFAULT
+#define RING_THICK_DEFAULT 10
+#endif
+#ifndef RING_ALPHA_DEFAULT
+#define RING_ALPHA_DEFAULT 100
+#endif
+int ringThickPx      = RING_THICK_DEFAULT;
+int ringThickDefault = RING_THICK_DEFAULT;
+int ringAlphaPct     = RING_ALPHA_DEFAULT;
+static inline int ringTrackH() { return ringThickPx / 2 < 1 ? 1 : ringThickPx / 2; }
+static inline int ringTripH()  { return ringThickPx / 4 < 1 ? 1 : ringThickPx / 4; }
+static inline int ringAlphaOf(int base) { return base * ringAlphaPct / 100; }
+
+// ===== v7.22.2 两侧圆标（左：车速表；右：红绿灯标）的大小与不透明度 =====
+int speedSizePct  = 100;
+int speedAlphaPct = 100;
+int lightSizePct  = 100;
+int lightAlphaPct = 100;
+static inline int discKeep(int base, int pct) { return base + (255 - base) * (100 - pct) / 100; }
+static inline int pctR(int base, int pct) { int r = base * pct / 100; return r < 8 ? 8 : r; }
+
+// ===== 地图 / 外圈环的两种画法 =====
+// 默认（各板通用）：地图只画到半径 212 的圆里，外面 212~233 这一圈用黑底铺满，
+// 行程环、转弯倒计时环都画在这圈黑边上 —— 等于屏幕四周被吃掉一条 21 像素的边。
+#ifndef MAP_CLIP_R
+#define MAP_CLIP_R 212.0f
+#endif
+// 置 1 则反过来：地图铺满整屏（半径 MAP_CLIP_R），环不铺黑底、半透明直接叠在地图上，
+// 屏幕一点不浪费。1.75C 在 FirmwareConfig.h 里打开。
+#ifndef RING_OVERLAY
+#define RING_OVERLAY 0
+#endif
+
 // ===== 布局（y 坐标）=====
 #define SPEED_Y      50    // 车速数字顶部
 #define ICON_CY      188   // 没有车道时，图标中心（v1.8.2 起只作初始位置，最终按可用区域自动摆放）

@@ -13,7 +13,7 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
   const bool useBack=rasterBackValid && rasterBackHeader.frame==rasterFrame && !rasHasPal && !rasterViceValid;
   const int backU=useBack ? (int)lroundf((rasX0-rasterBackHeader.x0)/rasMpp) : 0;
   const int backV=useBack ? (int)lroundf((rasterBackHeader.y0-rasY0)/rasMpp) : 0;
-  const float R = 212;
+  const float R = MAP_CLIP_R;
   for (int y = y0; y < y1; y += step) {
     float dyc = y + 0.5f - CX;
     if (RM.pix2 && (y % PIXB) && y > y0 && fabsf(dyc) < R - 2) {  // v6.1 掌机像素：每 3 行只算第一行，其余照抄
@@ -136,7 +136,7 @@ void rasterViceRows(int y0, int y1, int step) {
   const int rotation = RM.viceRotation;
   for (int y = y0; y < y1; y += step) {
     float dyc = y + 0.5f - CX;
-    if (fabsf(dyc) >= 212) continue;
+    if (fabsf(dyc) >= MAP_CLIP_R) continue;
     int xa = mapCircleRows.left[y], xb = mapCircleRows.right[y];
     float rx = (xa + 0.5f - CX) * inv, ry = (MAP_PY - (y + 0.5f)) * inv;
     float dx = rx * RM.cs + ry * RM.sn, dy = -rx * RM.sn + ry * RM.cs;
@@ -176,17 +176,31 @@ void rasterViceRows(int y0, int y1, int step) {
 }
 
 uint32_t rasMsAcc = 0;                     // v5.7 统计：底图用时
+/** RGB565 的近似亮度（0~255），只用来判断底色深浅 */
+static inline uint8_t lum565(uint16_t c) {
+  int r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+  return (uint8_t)((r * 255 / 31 * 30 + g * 255 / 63 * 59 + b * 255 / 31 * 11) / 100);
+}
 void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   unsigned long t0 = millis();
   RM.fb = gfx->getFramebuffer();
-  if (rasHasPal) {                                     // v6.1 卫星图：用照片自带的颜色（夜间压暗）
-    for (int i = 0; i < 16; i++) RM.pal[i] = (themeIdx != 0 && nightOn) ? blendF(rasPal[i], C_BLACK, 110) : rasPal[i];
+  if (rasHasPal) {                                     // v6.1 卫星图 / v8.3.38 高德原图：用照片自带的颜色（夜间压暗）
+    // v8.3.38 白昼通透 / 夜色深邃 的原图底图已经在手机侧按昼夜调好色（夜色压暗、文字提亮），
+    // 固件再压一遍会双重压暗，糊成一团，所以这两种主题直接直出。
+    const bool appToned = (themeIdx == ST_DAY || themeIdx == ST_NIGHT);
+    for (int i = 0; i < 16; i++) RM.pal[i] = (!appToned && themeIdx != 0 && nightOn) ? blendF(rasPal[i], C_BLACK, 110) : rasPal[i];
   } else {
     for (int i = 0; i < 16; i++) RM.pal[i] = C_BLOCK;
     RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = C_WATER;
     RM.pal[4] = blendF(C_BLOCK,C_ROADM,64);   // 俯视屋顶
     RM.pal[5] = blendF(C_BLOCK,C_ROADM,112);  // 屋顶轮廓
     RM.pal[6] = RM.pal[4]; RM.pal[7] = RM.pal[5]; // 保留原绿地类别的屋顶
+    // v8.3.38 路名 / POI 标注（手机端分类成 PX_LABEL=8）：深色主题配亮灰，浅色主题配深灰，
+    // 保证任何主题配色下路名都读得出来，而不是被底色吃掉。
+    RM.pal[8] = (lum565(C_BLOCK) < 96) ? blendF(C_BLOCK, 0xFFFF, 175) : blendF(C_BLOCK, 0x0000, 150);
+    // v8.3.40 彩色 POI 图标（手机端 PX_POI=9）：屏幕上只有一个色块，没有形状，
+    // 所以给和底色反差最大的纯色 —— 深底亮黄、浅底深红，任何主题配色下都一眼能看到。
+    RM.pal[9] = (lum565(C_BLOCK) < 96) ? 0xFFE0 : 0xA000;
   }
   if (styleIdx() == ST_MINIMAL) {
     for (int i=0;i<16;i++) RM.pal[i]=0x0000;
@@ -199,9 +213,9 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
     // 按方形像素的面积覆盖率过渡，斜边的支撑范围自然扩展到约 1.414 像素。
     RM.viceGain = (int32_t)(sc * rasMpp * (65536.0f / (127.0f * 1.5f)));
     RM.viceRotation = (int)lroundf(atan2f(sn, cs) * (32.0f / PI));
-    parallelRows(rasterViceRows, (int)(CX - 213), (int)(CX + 213));
+    parallelRows(rasterViceRows, (int)(CX - MAP_CLIP_R) - 1, (int)(CX + MAP_CLIP_R) + 1);
   } else {
-    parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
+    parallelRows(rasterRows, (int)(CX - MAP_CLIP_R) - 1, (int)(CX + MAP_CLIP_R) + 1);
   }
   rasMsAcc += millis() - t0;
 }

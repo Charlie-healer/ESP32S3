@@ -267,6 +267,68 @@ void handleText(const String &m) {
     return;
   }
   if (m.startsWith("#Q,")) { curveOn = m.substring(3).toInt() != 0; navDirty = true; return; }   // v6.2 弯道上色
+  if (m.startsWith("#XJ,")) {                            // v7.17 路口放大卡：0关 / 1自绘 / 2自动
+    int md = m.substring(4).toInt();
+    junctionMode = constrain(md, 0, 2);
+    Preferences pr;
+    if (pr.begin("motonav", false)) { pr.putInt("xjmod", junctionMode); pr.end(); }
+    navDirty = true;
+    return;
+  }
+  if (m.startsWith("#HUD,")) {                           // v7.16 状态标签：透明度%,显示开关
+    int a = -1, on = -1;
+    int got = sscanf(m.c_str() + 5, "%d,%d", &a, &on);
+    if (got >= 1) {
+      if (a >= 0) hudAlpha = constrain(a, 0, 100);
+      if (got >= 2) hudChips = on != 0;
+      Preferences pr;
+      if (pr.begin("motonav", false)) {
+        pr.putInt("hud_a", hudAlpha);
+        pr.putBool("hud_on", hudChips);
+        pr.end();
+      }
+      navDirty = true;
+      if (page == 0 && !inNav) phoneRedrawCurrent();
+    }
+    return;
+  }
+  if (m.startsWith("#RING,")) {                          // v7.16 进度环：粗细px,不透明度%
+    int t = -1, a = -1;
+    int got = sscanf(m.c_str() + 6, "%d,%d", &t, &a);
+    if (got >= 1) {
+      if (t > 0) ringThickPx = constrain(t, 3, 16);
+      if (got >= 2 && a >= 0) ringAlphaPct = constrain(a, 0, 100);
+      Preferences pr;
+      if (pr.begin("motonav", false)) {
+        pr.putInt("ring_t", ringThickPx);
+        pr.putInt("ring_a", ringAlphaPct);
+        pr.end();
+      }
+      navDirty = true;
+    }
+    return;
+  }
+  if (m.startsWith("#DISC,")) {                          // v7.22.2 两侧圆标：车速大小,车速透明,灯标大小,灯标透明
+    int ss = -1, sa = -1, ls = -1, la = -1;
+    int got = sscanf(m.c_str() + 6, "%d,%d,%d,%d", &ss, &sa, &ls, &la);
+    if (got >= 1) {
+      if (ss > 0) speedSizePct = constrain(ss, 60, 130);
+      if (got >= 2 && sa >= 0) speedAlphaPct = constrain(sa, 0, 100);
+      if (got >= 3 && ls > 0) lightSizePct = constrain(ls, 60, 130);
+      if (got >= 4 && la >= 0) lightAlphaPct = constrain(la, 0, 100);
+      Preferences pr;
+      if (pr.begin("motonav", false)) {
+        pr.putInt("disc_ss", speedSizePct);
+        pr.putInt("disc_sa", speedAlphaPct);
+        pr.putInt("disc_ls", lightSizePct);
+        pr.putInt("disc_la", lightAlphaPct);
+        pr.end();
+      }
+      navDirty = true;
+      if (page == 0 && !inNav) phoneRedrawCurrent();
+    }
+    return;
+  }
   if (m.startsWith("#R,") || m.startsWith("#D")) {
     // iOS sends #R,nearestQuarter,exactDegrees; Android sends #R then #Ddegrees.
     // Preserve legacy #R,quarter while applying the exact angle when supplied.
@@ -311,6 +373,15 @@ void handleText(const String &m) {
       tripRemainM = rm; tripEta = eta; tripLights = lt; tripOn = true;
       long total=progDone+tripRemainM;
       if(total>0)tripProgress.sample(progDone/(float)total,nowMs);
+      // v8.4 诊断：每 3 秒打一条，核对手机发来的剩余里程和板子算出来的比例
+      static uint32_t eLogAt = 0;
+      if (nowMs - eLogAt >= 3000) {
+        eLogAt = nowMs;
+        int pct = total > 0 ? (int)lroundf(100.0f * progDone / (float)total) : -1;
+        Serial.printf("TRIP e rm=%d done=%ld pct=%d tripOn=%d progOn=%d geo=%d ring=%d\n",
+                      rm, progDone, pct, tripOn ? 1 : 0, progOn ? 1 : 0,
+                      tripGeoMode ? 1 : 0, ringActive ? 1 : 0);
+      }
     }
     else tripOn = false;
     navDirty = true;

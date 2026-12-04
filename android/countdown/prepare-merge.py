@@ -19,7 +19,7 @@ if not code.exists():
 
 bt=Path(os.environ['ANDROID_SDK_ROOT'])/'build-tools/35.0.0'
 moto=root/'app/build/outputs/apk/debug/app-debug.apk'
-dump=subprocess.check_output([str(bt/'aapt2.exe'),'dump','resources',str(moto)]).decode('utf8')
+dump=subprocess.check_output([str(bt/('aapt2.exe' if os.name=='nt' else 'aapt2')),'dump','resources',str(moto)]).decode('utf8')
 mr={name:'@'+rid for rid,name in re.findall(r'resource (0x[0-9a-f]+) (\S+)',dump)}
 cr={e.get('type')+'/'+e.get('name'):'@'+e.get('id') for e in E.parse(root/'car-resources/res/values/public.xml').getroot() if e.tag=='public'}
 A='{http://schemas.android.com/apk/res/android}'

@@ -181,7 +181,7 @@ bool ringTablesInit();
 static int bandCov64(int r64, int a, int b);
 void prepareRingFastColors();
 static void ringPixel(uint16_t *px, int ix, long iy2, int iy);
-void drawRingLayer(bool track, float prog, int thick, uint16_t pcol, bool over, float trip);
+void drawRingLayer(bool track, float prog, int thick, uint16_t pcol, bool over, float trip, float bat);
 void drawVignette(float r0, float r1, int maxDark);
 static void projXY(float x, float y, float cx, float cy, float sc, float cs, float sn, float &px, float &py);
 void drawBlueprintGrid(float cx, float cy, float sc, float cs, float sn, float viewR);

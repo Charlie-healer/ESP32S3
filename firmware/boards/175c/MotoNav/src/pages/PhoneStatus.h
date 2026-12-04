@@ -14,6 +14,15 @@ static void phoneRedrawCurrent() {
   else drawWaiting(bleConnected && bleAuthed ? WAIT_READY : WAIT_NOLINK);
 }
 
+#if HUD_UNIFIED
+// 右轨的一条：右边界对齐，胶囊形，和板子电量/ GPS / AUTO 完全同一套尺寸和透明度
+static void hudTextChipRight(const String &t, int y, uint16_t col) {
+  int w = (int)t.length() * 6 - 1 + 22;
+  hudChipRight(w, y);
+  printCentered(t, HUD_RAIL_RX - w / 2, y + 7, 1, col);
+}
+#endif
+
 void drawPhoneStatus() {
   if (screenDark || page != 0 || notifyBanner) return;
   int lines = 0;
@@ -24,25 +33,44 @@ void drawPhoneStatus() {
     snprintf(buf, sizeof(buf), "PH %d%%%s", phonePct, phoneChg ? "+" : "");
     text[lines] = buf; colors[lines++] = phoneChg ? C_CYAN : 0x8C71;
   }
-  if (rainMin >= 0) {
+#if HUD_UNIFIED
+  // v7.16 统一到右轨：PH 永远在最上面一行，RAIN/FUEL/BUMP 依次往下。
+  // 进弯那几百米车道面板（y≈100~130 居中）会占过来，附加行先让开，只留 PH。
+  const bool extra = hudInfoExtraOn();
+#else
+  const bool extra = true;
+#endif
+  if (extra && rainMin >= 0) {
     snprintf(buf, sizeof(buf), "RAIN %dm", rainMin);
     text[lines] = buf; colors[lines++] = C_CYAN;
   }
-  if (fuelNextM >= 0) {
+  if (extra && fuelNextM >= 0) {
     snprintf(buf, sizeof(buf), "FUEL %.1fkm", fuelNextM / 1000.0f);
     text[lines] = buf; colors[lines++] = C_GREEN;
   }
-  if (bumpM >= 0) {
+  if (extra && bumpM >= 0) {
     snprintf(buf, sizeof(buf), "BUMP %dm", bumpM);
     text[lines] = buf; colors[lines++] = C_ORANGE;
   }
   if (!lines) return;
-  const int h = 10 + lines * 14;
-  gfx->fillRoundRect(18, 58, 150, h, 9, 0x0000);
-  gfx->drawRoundRect(18, 58, 150, h, 9, 0x31A6);
+#if HUD_UNIFIED
+  if (!hudChips) return;
+  if (phonePct >= 0) hudTextChipRight(text[0], HUD_ROW_Y(hudPhoneRow()), colors[0]);
+  int row = hudInfoRow0();
+  for (int i = (phonePct >= 0 ? 1 : 0); i < lines; i++) hudTextChipRight(text[i], HUD_ROW_Y(row++), colors[i]);
+#else
+  // v7.15.5 原来是个 150px 宽的不透明黑框，左半边被圆屏玻璃切掉，看着是个缺角。
+  // 改成贴着圆内的半透明玻璃按钮：宽度按最长一行算，四角全部落在圆内。
+  int inkW = 0;
+  for (int i = 0; i < lines; i++) inkW = max(inkW, (int)text[i].length() * 6 - 1);
+  const int w = inkW + 22;
+  const int h = 5 + lines * 14;
+  const int x0 = 74, y0 = 68;
+  glassPanel(x0, y0, w, h, 9, 120);
   for (int i = 0; i < lines; i++) {
-    printCentered(text[i], 93, 64 + i * 14, 1, colors[i]);
+    printCentered(text[i], x0 + w / 2, y0 + 6 + i * 14, 1, colors[i]);
   }
+#endif
   needFlush = true;
 }
 

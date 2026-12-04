@@ -23,6 +23,11 @@ void helperInit() {
 
 // 把 [y0, y1) 这些行分给两个核心：v6.0 主核心画上半，另一个核心画下半（圆形的东西上下对称，活一样多）
 void parallelRows(void (*fn)(int, int, int), int y0, int y1) {
+  // 行号必须先夹到屏幕内：调用方常按 (CX-r)±1 这种式子算范围，半径一变就可能算出负数行，
+  // 逐行函数里 fb + y*W 会写到帧缓冲前面去，直接踩坏堆（v7.15 地图铺满整屏时就炸过）。
+  if (y0 < 0) y0 = 0;
+  if (y1 > LCD_HEIGHT) y1 = LCD_HEIGHT;
+  if (y1 <= y0) return;
   if (!helperTask) { fn(y0, y1, 1); return; }
   int mid = (y0 + y1) / 2;
   helpFn = fn; helpY0 = mid; helpY1 = y1;

@@ -23,7 +23,7 @@ RouteSegmentCache<256> routeSegmentCache;
 
 // v2.9 地图配色主题；v3.0 加上“走过的路线”颜色（done 内芯、done2 描边）和夜间配色
 struct MapTheme { uint16_t block, road, park, water, route, route2, hud, blip, done, done2; };
-#define THEME_N 12
+#define THEME_N 14
 const MapTheme THEMES[THEME_N] = {
   {0xDEFB, 0x3186, 0x5DEB, 0x4C9B, 0x249F, 0xFFFF, 0xFFFF, 0xFE80, 0x94B3, 0x5AEC},   // 0 原版
   {0xE6D9, 0x3187, 0x760D, 0x4E3B, 0xF258, 0x78EC, 0x6F5F, 0xF258, 0xA4B4, 0x62CC},   // 1 罪恶都市：暖沙色街区、青绿水面、粉紫路线
@@ -37,6 +37,9 @@ const MapTheme THEMES[THEME_N] = {
   {0x0863, 0x29AA, 0x08C4, 0x08A6, 0xFD80, 0x3940, 0xFF35, 0xFD80, 0x6AC7, 0x18A1},   // 9 寻宝罗盘
   {0x5B08, 0x8C50, 0x3285, 0x29E8, 0x073F, 0x0188, 0xFFFF, 0xF9E7, 0xA514, 0x3186},   // 10 卫星图（照片没到时的替代色）
   {DragonRadar::DayBackground, 0, 0, 0, 0xFFF0, 0x0941, 0xFFFF, 0xFDC4, 0x7D69, 0x1283}, // 11 龙珠雷达（无底图）
+  // v7.19 白昼通透 / 夜色深邃改用宣传图那套青绿海岸配色（原来的白色底图和纯黑底图两套已删除）
+  {0x19C7, 0xDF3C, 0x4C6D, 0x2516, 0x3EDD, 0xFFFF, 0xFFFF, 0xFA49, 0x3B6D, 0x2289},   // 12 白昼通透：青绿海水、浅色道路、青色航线
+  {0x00C3, 0x5B2D, 0x1185, 0x0125, 0xF609, 0x49A2, 0xFFFF, 0xE249, 0x29E7, 0x1945},   // 13 夜色深邃：近黑青底、暗青海水、金色航线
 };
 // v3.0 夜间配色：地面压暗、道路变成浅色线条，路线保持鲜艳（晚上一眼就能看到）
 const MapTheme THEMES_NIGHT[THEME_N] = {
@@ -52,6 +55,9 @@ const MapTheme THEMES_NIGHT[THEME_N] = {
   {0x0863, 0x29AA, 0x08C4, 0x08A6, 0xFD80, 0x3940, 0xFF35, 0xFD80, 0x6AC7, 0x18A1},   // 9 寻宝罗盘·夜
   {0x5B08, 0x8C50, 0x3285, 0x29E8, 0x073F, 0x0188, 0xFFFF, 0xF9E7, 0xA514, 0x3186},   // 10 卫星图·夜（照片压暗）
   {DragonRadar::NightBackground, 0, 0, 0, 0xFFF0, 0x0941, 0xFFFF, 0xFDC4, 0x7D69, 0x1283}, // 11 龙珠雷达（无底图）
+  // 12/13 本来就是「昼/夜」各一版，天黑也不换配色（底图都是白天抓的，换掉反而对不上）
+  {0x19C7, 0xDF3C, 0x4C6D, 0x2516, 0x3EDD, 0xFFFF, 0xFFFF, 0xFA49, 0x3B6D, 0x2289},   // 12 白昼通透（昼夜同色）
+  {0x00C3, 0x5B2D, 0x1185, 0x0125, 0xF609, 0x49A2, 0xFFFF, 0xE249, 0x29E7, 0x1945},   // 13 夜色深邃（昼夜同色）
 };
 int themeIdx = 1;                                  // 默认罪恶都市
 bool curveOn = false;                              // v6.1 弯道急缓上色
@@ -64,10 +70,19 @@ bool curveOn = false;                              // v6.1 弯道急缓上色
 #define ST_COMPASS 9
 #define ST_SAT 10
 #define ST_DRAGON 11
+#define ST_DAY 12
+#define ST_NIGHT 13
 bool nightOn = false;                              // v3.0 夜间配色（手机按日出日落发 "#n,1/0"）
 int trailMode = 1;                                 // v3.0 走过的路线：1 变灰，2 擦除（"#r,1/2"）
-// v6.1 实际用的风格：复古纸地图到了夜间配色时换成霓虹
-static inline int styleIdx() { return (nightOn && themeIdx == ST_PAPER) ? ST_NEON : themeIdx; }
+// v6.1 实际用的风格：复古纸地图到了夜间配色时换成霓虹；白昼/夜色各自保持自己的配色
+static inline int styleIdx() {
+  if (nightOn && themeIdx == ST_PAPER) return ST_NEON;
+  return themeIdx;
+}
+// ===== v7.17 路口放大卡（JunctionCard.h 用）=====
+// 0 关 / 1 只用板子自绘 / 2 高德图优先、没有图时自绘（出厂）
+int junctionMode = 2;
+bool junctionCardOn = false;
 #define TH       ((nightOn ? THEMES_NIGHT : THEMES)[themeIdx])
 #define C_BLOCK  (TH.block)
 #define C_ROADM  (TH.road)
@@ -170,3 +185,17 @@ unsigned long corrAt = 0;
 float hdgRate = 0;                   // v6.7 正在转弯的速度（度/秒，顺时针为正）
 int leadMs = 300;                    // v6.7 预判提前量（毫秒）
 float viewTargetHdg = 0;             // v6.7 地图朝向要追的目标（预判后的朝向）
+
+// ===== v7.16 右轨（手机过来的状态标签）的行号 =====
+// 两条竖轨从同一条顶线开始，每行 HUD_CHIP_H + HUD_CHIP_GAP：
+//   右轨 0 = PH，有 GPS 弱就再占一行，之后才是 RAIN / FUEL / BUMP。
+// GPS（NavigationMarkers）和 PH（PhoneStatus）是两个文件画的，必须共用这套行号，
+// 否则一个有 GPS、一个没算它，两块就叠在一起了。
+#if HUD_UNIFIED
+#define HUD_ROW_Y(r)  (HUD_TOP_Y + (r) * (HUD_CHIP_H + HUD_CHIP_GAP))
+static inline int hudPhoneRow() { return 0; }
+static inline int hudGpsRow()   { return phonePct >= 0 ? 1 : 0; }
+static inline int hudInfoRow0() { return hudGpsRow() + (gpsWeak ? 1 : 0); }
+// 车道面板（y≈100~130，居中）会和右轨第 2 行往下打架；进弯那几百米只留 PH 和 GPS。
+static inline bool hudInfoExtraOn() { return !(laneN > 0 && ringActive); }
+#endif

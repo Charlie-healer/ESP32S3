@@ -11,7 +11,7 @@ class RasterResult(val bytes: ByteArray,val tiles: Int,val fromCache: Int,
 object SatelliteRaster {
     const val SAT_MPP=3.5
     fun encode(f: MapGeo.Frame,cx: Double,cy: Double,half: Double,raw: IntArray,
-               shouldCancel: () -> Boolean = { false }): RasterResult {
+               shouldCancel: () -> Boolean = { false },dark: Boolean = false): RasterResult {
         fun checkCancelled(){if(Thread.currentThread().isInterrupted || shouldCancel())throw CancellationException()}
         checkCancelled()
         val n=(2*half/SAT_MPP).roundToInt()
@@ -59,6 +59,13 @@ object SatelliteRaster {
             for (k in 0 until K) if (sc[k] > 0) { cr[k] = sr[k] / sc[k]; cg[k] = sg[k] / sc[k]; cb[k] = sb[k] / sc[k] }
         }
         val idx = ByteArray(n * n) { p -> nearest(r1[p], g1[p], b1[p]).toByte() }
+        // v8.3.39 夜间卫星（「夜色深邃」的官方卫星底图）：调色板整体压暗并偏冷。
+        // 线性缩放不改变最近邻关系，所以上面算好的索引依然有效；固件直出调色板就得到夜间观感。
+        if (dark) for (k in 0 until K) {
+            cr[k] = (cr[k] * 0.60 + 3).coerceAtMost(255.0)
+            cg[k] = (cg[k] * 0.66 + 4).coerceAtMost(255.0)
+            cb[k] = (cb[k] * 0.84 + 9).coerceAtMost(255.0)
+        }
         val pal = IntArray(K) { k ->
             val r = cr[k].roundToInt().coerceIn(0, 255); val g = cg[k].roundToInt().coerceIn(0, 255); val b = cb[k].roundToInt().coerceIn(0, 255)
             ((r shr 3) shl 11) or ((g shr 2) shl 5) or (b shr 3)

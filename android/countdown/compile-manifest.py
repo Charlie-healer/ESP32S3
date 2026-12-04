@@ -19,7 +19,7 @@ def walk(e,path):
 walk(tree.getroot(),())
 tree.write(r/'manifest-placeholder.xml',encoding='utf-8',xml_declaration=True)
 sdk=Path(os.environ['ANDROID_SDK_ROOT'])
-subprocess.run([str(sdk/'build-tools/35.0.0/aapt2.exe'),'link','--manifest',str(r/'manifest-placeholder.xml'),
+subprocess.run([str(sdk/('build-tools/35.0.0/aapt2.exe' if os.name=='nt' else 'build-tools/35.0.0/aapt2')),'link','--manifest',str(r/'manifest-placeholder.xml'),
  '-I',str(sdk/'platforms/android-35/android.jar'),'-o',str(r/'manifest-placeholder.apk')],check=True)
 with ZipFile(r/'manifest-placeholder.apk') as z:b=bytearray(z.read('AndroidManifest.xml'))
 strings=None;stack=[];patched=[]

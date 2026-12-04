@@ -9,7 +9,7 @@ public final class MapCoveragePolicy {
     }
     public static boolean shouldRefresh(double dx, double dy, float bearing, int kmh,
                                         boolean satellite, double preparationSeconds) {
-        return shouldRefresh(dx, dy, bearing, kmh, satellite, preparationSeconds, satellite ? 700 : 1200);
+        return shouldRefresh(dx, dy, bearing, kmh, satellite, preparationSeconds, satellite ? 700 : 900);
     }
     public static boolean shouldRefresh(double dx, double dy, float bearing, int kmh,
                                         boolean satellite, double preparationSeconds, double half) {

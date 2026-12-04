@@ -51,7 +51,7 @@ public final class BuildingContinuity {
             }
         }
         if(retained==0)return original;
-        byte[] packet=MapGeo.INSTANCE.encodeRaster(u16(incoming,0),i32(incoming,2),i32(incoming,6),SIZE,SIZE,2000|AmapBuildings.FLAG,current,null);
+        byte[] packet=MapGeo.INSTANCE.encodeRaster(u16(incoming,0),i32(incoming,2),i32(incoming,6),SIZE,SIZE,AmapSdkRaster.MM|AmapBuildings.FLAG,current,null);
         if(!valid(packet))return original;
         return new Result(packet,complete,retained);
     }

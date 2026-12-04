@@ -50,6 +50,7 @@
 #include "src/map/MapHud.h"
 #include "src/map/CameraOverlay.h"
 #include "src/map/NavigationMarkers.h"
+#include "src/map/JunctionCard.h"      // v7.17 路口放大卡（自绘版，和 CrossOverlay 二选一）
 #include "src/map/RadarEffects.h"
 #include "src/map/MapFrame.h"
 #include "src/pages/NavigationPage.h"
@@ -108,6 +109,17 @@ void setup() {
     setScreenDeg(pr.getInt("rotd", screenRot * 90), false);         // v6.4 任意角度
     bootBrand = BootAnimation::valid(pr.getInt("bootbrand", 0));
     hidMusicMode = pr.getBool("mediahid", false);
+    // v7.16 HUD 透明度/显示开关、进度环粗细/透明度（手机「屏幕 HUD」里调，这里只是读回来）
+    hudAlpha     = constrain(pr.getInt("hud_a", HUD_ALPHA_DEFAULT), 0, 100);
+    hudChips     = pr.getBool("hud_on", true);
+    ringThickPx  = constrain(pr.getInt("ring_t", RING_THICK_DEFAULT), 3, 16);
+    ringAlphaPct = constrain(pr.getInt("ring_a", RING_ALPHA_DEFAULT), 0, 100);
+    // v7.22.2 两侧圆标（左车速表 / 右红绿灯标）的大小与透明度
+    speedSizePct  = constrain(pr.getInt("disc_ss", 100), 60, 130);
+    speedAlphaPct = constrain(pr.getInt("disc_sa", 100), 0, 100);
+    lightSizePct  = constrain(pr.getInt("disc_ls", 100), 60, 130);
+    lightAlphaPct = constrain(pr.getInt("disc_la", 100), 0, 100);
+    junctionMode = constrain(pr.getInt("xjmod", 2), 0, 2);   // v7.17 路口放大卡：0关/1自绘/2自动
     fastFlushOn = true;  // keep the DMA fast path; failures are logged, not persisted
     pr.end();
     if (qspiMHz != 40 && qspiMHz != 60 && qspiMHz != 80) qspiMHz = 80;
@@ -435,8 +447,10 @@ void loop() {
     showLight,inNav,lightNow,trafficLightLab.valid(lightNow),conn,page,sliding,pairOn,callOn,fxOn,staleShown);
   lightShown=showLight;
 
-  // 路口放大图小窗：叠加在地图右下角，过路口后手机发 #X,0 收起
-  const bool showCrossWin = crossValid && crossShow && conn && page == 0 && !sliding && !pairOn && !callOn && !fxOn && !staleShown;
+  // 路口放大图小窗：叠加在地图顶部，过路口后手机发 #X,0 收起
+  // v7.17 junctionMode：0 两个都不画、1 只画板子自绘、2 有高德图就用高德的
+  const bool showCrossWin = crossValid && crossShow && junctionMode == 2 && conn && page == 0 &&
+                            !sliding && !pairOn && !callOn && !fxOn && !staleShown;
   static bool crossWinOn = false;
   if (showCrossWin) drawCrossOverlay();
   if (crossWinOn != showCrossWin) {

@@ -39,10 +39,12 @@ void drawMapBadge() {
   iconHalo = true;
   if (!nearJ) {
     int up = tripOn ? 24 : 0;                          // v3.1 有行程信息时整体上移，下面留一行
-    drawBigIconAt((isS || far) ? String("S") : navDir, C_WHITE, 395 - up, 1.0f, CX - 48, 368 - up, 418 - up, 60);
+    // v7.22.17 箭头再右移 3px（-44→-41）、距离再左移 4px（+40→+36），空档 ≈6px→≈2px；
+    //            整组一起上移 4px（top/bottom/文字 y/胶囊 y 同步 -4，保持三者相对关系）。
+    drawBigIconAt((isS || far) ? String("S") : navDir, C_WHITE, 391 - up, 1.0f, CX - 41, 364 - up, 414 - up, 60);
     int sz = dt.length() <= 4 ? 4 : 3;
-    printOutlined(dt, CX + 46, (sz == 4 ? 378 : 382) - up, sz, C_WHITE);
-    if (tripOn) drawTripLine(404);
+    printOutlined(dt, CX + 36, (sz == 4 ? 374 : 378) - up, sz, C_WHITE);
+    if (tripOn) drawMapTripPill(394);            // v7.22.17 上移 5px（399→394）
   } else {
     const int top = 344;                               // v3.3 车道移到了上面，底部只放箭头和距离
     drawBigIconAt(navDir, col, top + 30, 1.0f, CX - 58, top, top + 60, 84);
@@ -194,7 +196,16 @@ void drawNavHints(int bannerY) {
   } else if (fasterAt) {
     drawBanner("FASTER ROUTE  -" + String(fasterMin) + "min", bannerY, C_GREEN);
   }
-  if (gpsWeak) {                                                  // 左上角：橙色 “GPS” 加一条斜杠
+  if (gpsWeak) {                                                  // v7.16 右轨的 “GPS” 胶囊 + 红斜杠
+#if HUD_UNIFIED
+    // 位置跟着 PH 面板走：有 PH 就排第二行，没有就第一行。安全提示不受“隐藏标签”开关影响。
+    const int w = 46, y = HUD_ROW_Y(hudGpsRow());
+    const int x = HUD_RAIL_RX - w;
+    hudChip(x, y, w, HUD_CHIP_H);
+    printCentered("GPS", x + w / 2, y + 7, 1, C_ORANGE);
+    gfx->drawLine(x + 6, y + HUD_CHIP_H - 5, x + w - 6, y + 4, C_RED);
+    gfx->drawLine(x + 6, y + HUD_CHIP_H - 4, x + w - 6, y + 5, C_RED);
+#else
     const int gx = CX - 128, gy = 150;
     aaDisc(gx, gy, 19, C_BLACK);
     aaDisc(gx, gy, 17, 0x4208);
@@ -202,6 +213,7 @@ void drawNavHints(int bannerY) {
     printCentered("GPS", gx, gy - 7, 1, C_ORANGE);
     gfx->drawLine(gx - 11, gy + 9, gx + 11, gy - 9, C_RED);
     gfx->drawLine(gx - 11, gy + 10, gx + 11, gy - 8, C_RED);
+#endif
   }
 }
 
@@ -209,14 +221,16 @@ void drawNavHints(int bannerY) {
 void addHudObstacles() {
   obsAdd(CX - 15, MAP_PY - 18, CX + 15, MAP_PY + 16);                 // 车头箭头
   if (speedKmh >= 0) {
-    int sx = hasCam ? CX - 40 : CX;
-    obsAdd(sx - 60, 36, sx + 60, 92);                                   // 车速数字 + km/h
-    if (hasCam) obsAdd(CX + 52 - 34, 30, CX + 52 + 34, 98);             // 测速牌 + 距离
+    // v7.22.2 半径可以由手机调，避让区也跟着变，否则缩小时会白挡一片、放大时图标压到电子眼
+    const int sr = pctR(SPEED_R, speedSizePct), lr = pctR(25, lightSizePct);
+    obsAdd(SPEED_CX - sr - 2, SPEED_CY - sr - 2, SPEED_CX + sr + 2, SPEED_CY + sr + 2);  // 左侧圆形车速表
+    if (hasCam) obsAdd(CAM_BX - 28, CAM_BY - 28, CAM_BX + 28, CAM_BY + 34);                     // 测速牌 + 距离（右下）
+    if (lightDist >= 0) obsAdd(LIGHT_BX - lr - 3, LIGHT_BY - lr - 3, LIGHT_BX + lr + 3, LIGHT_BY + lr - 3);   // 红灯标（右侧）
   }
   if (laneN > 0 && ringActive) {                                    // 与倒计时及 drawMapLanes 同步
     const int H = 30, MAXW = 210;
     int lw = (int)(fminf(36.0f * H / 32, (float)MAXW / laneN) * laneN);
-    int y = hasCam ? 114 : 100;
+    int y = 132;                                             // v7.20 让开顶部渐变里的转弯卡（28~124）
     obsAdd(CX - lw / 2 - 9, y - 5, CX + lw / 2 + 9, y + H + 5);
   }
   obsAdd(0, 340, LCD_WIDTH, LCD_HEIGHT);                                // 底部箭头、距离、行程信息

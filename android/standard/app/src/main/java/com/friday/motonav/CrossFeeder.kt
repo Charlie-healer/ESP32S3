@@ -35,12 +35,15 @@ object CrossFeeder {
         if (scaled !== bitmap) scaled.recycle()
 
         worker.execute {
-            val encoded = CrossPacket.encode(argb, dstW, dstH) ?: return@execute
+            val encoded = CrossPacket.encode(argb, dstW, dstH)
+            android.util.Log.i("MotoNavCb", "cross enc ${origW}x${origH} -> ${dstW}x$dstH bytes=${encoded?.wireBytes?.size}")
+            if (encoded == null) return@execute
             main.post {
                 if (!isShowing) return@post
                 crossId = (crossId + 1) and 0xFF
                 BleLink.sendBulk(CrossPacket.TYPE_CROSS, crossId, encoded.wireBytes)
                 BleLink.send("#X,1")
+                android.util.Log.i("MotoNavCb", "cross push id=$crossId")
             }
         }
     }

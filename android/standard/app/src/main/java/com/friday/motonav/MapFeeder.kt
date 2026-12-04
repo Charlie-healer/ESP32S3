@@ -31,9 +31,11 @@ import kotlin.math.sqrt
  */
 object MapFeeder {
     private const val PREFS = "motonav"
-    private const val HALF = 1200.0            // 地图块半边长（米）
-    private const val REFRESH = 650.0          // 离地图块中心超过这个距离就准备下一块
-    private const val AHEAD = 450.0            // 新地图块中心往前方偏移，前面的路多下载一些
+    // v8.3.55 半边长跟着 AmapSdkRaster.MPP 走：900 = 1.5 m/px × 1200 px / 2。
+    // 改 MPP 时必须一起改这里，否则 AmapSdkRaster.build 的 require(n==1200) 会抛「采样范围不正确」。
+    const val HALF = 900.0                     // 地图块半边长（米），供 RouteOfflineMaps 等复用
+    private const val REFRESH = 490.0          // 离地图块中心超过这个距离就准备下一块（原 650，按 900/1200 缩放）
+    private const val AHEAD = 340.0            // 新地图块中心往前偏移（原 450，同上）
     const val MAX_BYTES = 190_000              // 圆屏地图缓冲 200KB，留余量
     const val MAX_FEAT = 7000
     private const val RESEND_MS = 8000L
@@ -55,8 +57,11 @@ object MapFeeder {
         private set
     const val THEME_SAT = 10
     const val THEME_DRAGON = MapStylePolicy.DRAGON_RADAR
+    /** v7.17 白昼通透 / 夜色深邃（固件 THEMES[12]/[13]） */
+    const val THEME_DAY = MapStylePolicy.DAY
+    const val THEME_NIGHT = MapStylePolicy.NIGHT
     fun routeOnly() = !MapStylePolicy.usesBasemap(theme)
-    val THEME_ORDER = listOf(1, 2, 0, THEME_DRAGON, 3, 4, 6, 7, 8, 9, THEME_SAT, 5)   // 12 styles，极简黑白排最后
+    val THEME_ORDER = listOf(THEME_DAY, THEME_NIGHT, 1, 2, 0, THEME_DRAGON, 3, 4, 6, 7, 8, 9, THEME_SAT, 5)   // 14 styles，宣传图那两套排最前
     @Volatile var curve = false                                  // v5.9 弯道急缓上色
         private set
     private const val SAT_HALF = 700.0                           // v5.9 卫星图地图块半边长（米）
@@ -94,6 +99,9 @@ object MapFeeder {
     private var ctx: Context? = null
     private var frame: MapGeo.Frame? = null
 
+    /** v8.3.44 给诊断用的上下文（MapMarkedRaster 要把调试图写到外部目录）。 */
+    fun appContext(): Context? = ctx
+
     // 当前地图块
     private var chunkCx = 0.0
     private var chunkCy = 0.0
@@ -127,11 +135,31 @@ object MapFeeder {
     private var preparedRouteCoords: List<DoubleArray> = emptyList()
     @Volatile var buildingEnabled=true
         private set
-    fun buildingMode()=theme==MapStylePolicy.VICE_CITY && source==SRC_AMAP && buildingEnabled && BleLink.buildingsSupported
+    fun buildingMode()=theme==MapStylePolicy.VICE_CITY && source==SRC_AMAP && buildingEnabled && mapDetail && BleLink.buildingsSupported
     fun setBuildingEnabled(value: Boolean) {
         buildingEnabled=value
         ctx?.getSharedPreferences(PREFS,Context.MODE_PRIVATE)?.edit()?.putBoolean("map_buildings",value)?.apply()
         onBuildingCapability()
+    }
+
+    // ================= v8.3.42 地图信息（POI / 路名 / 楼块）=================
+    // 一个开关管所有主题：打开 = 高德截图带标注层（POI 图标、道路名、地名）+ 俯视楼块，
+    // 任何主题重上色后都保留这些信息；关闭 = 只留路面/水面/绿地的干净色块。
+    // 关掉还会让取图少一层文字，图片更小、取图更快，也省流量。
+    // 底图是截图，所以不用改固件，手机端重新取一次图就行。
+    @Volatile var mapDetail=true
+        private set
+    fun setMapDetail(value: Boolean) {
+        if(mapDetail==value)return
+        mapDetail=value
+        ctx?.getSharedPreferences(PREFS,Context.MODE_PRIVATE)?.edit()?.putBoolean("map_detail",value)?.apply()
+        AmapCaptureHost.refresh()
+        clearOfflineRoute();requestSerial++;fetching=false;capturing=false
+        haveChunk=false;haveConfirmedChunk=false;confirmedRasterBytes=null;chunkSentPlainBytes=null;pendingBuildingBytes=null;lastFetchFail=0L
+        chunkBytes=null;chunkBaseBytes=null;chunkAcked=true
+        val context=ctx
+        if(context!=null && preparedRouteCoords.size>=2 && !routeOnly())
+            prepareRoute(context,preparedRouteKey,preparedRouteCoords)
     }
     fun onBuildingCapability() {
         if(source!=SRC_AMAP || routeOnly())return
@@ -239,6 +267,7 @@ object MapFeeder {
         val sp = ctx!!.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         enabled = sp.getBoolean("map_on", true)
         buildingEnabled=sp.getBoolean("map_buildings",true)
+        mapDetail=sp.getBoolean("map_detail",true)
         source = MapProviderPolicy.normalize(sp.getInt("map_src", SRC_AMAP))
         sp.edit().putInt("map_src",source).apply()
         // 试用版首次覆盖安装时选高德；保留原来源，用户之后的选择不再被覆盖。
@@ -257,6 +286,17 @@ object MapFeeder {
         screenDeg = sp.getInt("screen_deg", screenRot * 90)
         leadMs = sp.getInt("lead_ms", 300)
         progress = sp.getBoolean("trip_prog", true)
+        // v7.16 屏幕 HUD + 进度环（圆屏「屏幕 HUD」分组）
+        hudShow = sp.getBoolean("hud_on", true)
+        hudAlpha = sp.getInt("hud_a", 45)
+        ringThick = sp.getInt("ring_t", 5)
+        ringAlpha = sp.getInt("ring_a", 100)
+        // v7.22.3 两侧圆标大小 / 透明度
+        speedSize = sp.getInt("disc_ss", 100)
+        speedAlpha = sp.getInt("disc_sa", 100)
+        lightSize = sp.getInt("disc_ls", 100)
+        lightAlpha = sp.getInt("disc_la", 100)
+        junction = sp.getInt("xj_mod", 2).coerceIn(0, 2)
         if (!MapStylePolicy.isValid(theme)) theme = 1
     }
 
@@ -300,7 +340,14 @@ object MapFeeder {
         BleLink.send("#L$leadMs")
     }
 
-    /** 现在要不要下卫星图：选了卫星图风格就用高德卫星照片（v5.9.1 不管地图来源选的是什么） */
+    /**
+     * 现在要不要下卫星图（v5.9.1 不管地图来源选的是什么）：
+     *  - 只有「卫星图」风格恒用卫星影像。
+     *  - v8.3.43 「白昼通透 / 夜色深邃」改回矢量底图：卫星影像只有 3.5 m/px，
+     *    再经 3×3 模糊 + 16 色量化，路名和 POI 图标全被抹平，圆屏上就是一片色块
+     *    （用户反馈「地图 POI 信息不显示」）。改回普通底图后是 2 m/px、1200 像素采样，
+     *    标注层原样带过来，量化也能保住路名笔画和彩色 POI。
+     */
     private fun satMode() = theme == THEME_SAT
 
     /** v8.0 圆屏左边沿的路程进度条（"#M1" / "#M0"，固件 v7.3 起；不带逗号，旧固件忽略） */
@@ -310,6 +357,102 @@ object MapFeeder {
         progress = on
         ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putBoolean("trip_prog", on)?.apply()
         BleLink.send(if (on) "#M1" else "#M0")
+    }
+
+    // ================= v7.16 屏幕 HUD（固件 v7.16 起） =================
+    // 状态标签（板子电量 / PH / GPS / AUTO）的透明度和显示开关，以及最外圈进度环的粗细和透明度。
+    // 都用 "#HUD,<透明度0~100>,<显示0/1>" 和 "#RING,<粗细px 3~16>,<透明度0~100>" 发过去，
+    // 固件存在 NVS 里，断电重启还是这套；重连时 onLinkReady() 会补发一次。
+    @Volatile var hudShow = true
+        private set
+    @Volatile var hudAlpha = 45
+        private set
+    @Volatile var ringThick = 5
+        private set
+    @Volatile var ringAlpha = 100
+        private set
+
+    private fun sendHud() = BleLink.send("#HUD,$hudAlpha,${if (hudShow) 1 else 0}")
+    private fun sendRing() = BleLink.send("#RING,$ringThick,$ringAlpha")
+
+    // ================= v7.22.3 两侧圆标（固件 v7.22.2 起） =================
+    // 左边圆形车速表、右边红绿灯标：大小（半径 60~130%）和透明度（0~100）各自独立。
+    // 发 "#DISC,车速大小,车速透明,灯标大小,灯标透明"，固件存 NVS。
+    @Volatile var speedSize = 100
+        private set
+    @Volatile var speedAlpha = 100
+        private set
+    @Volatile var lightSize = 100
+        private set
+    @Volatile var lightAlpha = 100
+        private set
+
+    private fun sendDisc() = BleLink.send("#DISC,$speedSize,$speedAlpha,$lightSize,$lightAlpha")
+
+    /** 车速表半径百分比 60~130（100 = 出厂） */
+    fun setSpeedSize(v: Int) {
+        speedSize = v.coerceIn(60, 130)
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putInt("disc_ss", speedSize)?.apply()
+        sendDisc()
+    }
+
+    /** 车速表透明度：100 = 原样，0 = 几乎只剩影子 */
+    fun setSpeedAlpha(v: Int) {
+        speedAlpha = v.coerceIn(0, 100)
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putInt("disc_sa", speedAlpha)?.apply()
+        sendDisc()
+    }
+
+    /** 红绿灯标半径百分比 60~130 */
+    fun setLightSize(v: Int) {
+        lightSize = v.coerceIn(60, 130)
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putInt("disc_ls", lightSize)?.apply()
+        sendDisc()
+    }
+
+    fun setLightAlpha(v: Int) {
+        lightAlpha = v.coerceIn(0, 100)
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putInt("disc_la", lightAlpha)?.apply()
+        sendDisc()
+    }
+
+    // ================= v7.17 路口放大卡（固件 v7.17 起） =================
+    // 0 关 / 1 板子自绘 / 2 自动（有高德放大图用高德的，没有就自绘）
+    @Volatile var junction = 2
+        private set
+
+    private fun sendJunction() = BleLink.send("#XJ,$junction")
+
+    fun setJunction(m: Int) {
+        junction = m.coerceIn(0, 2)
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putInt("xj_mod", junction)?.apply()
+        sendJunction()
+    }
+
+    fun setHudShow(on: Boolean) {
+        hudShow = on
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putBoolean("hud_on", on)?.apply()
+        sendHud()
+    }
+
+    /** 透明度 0 = 最实（几乎黑底），100 = 最透（只剩字和描边） */
+    fun setHudAlpha(a: Int) {
+        hudAlpha = a.coerceIn(0, 100)
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putInt("hud_a", hudAlpha)?.apply()
+        sendHud()
+    }
+
+    /** 进度环总宽（px）。固件会按它推出底轨/行程环/进度弧，三层永远同心。 */
+    fun setRingThick(t: Int) {
+        ringThick = t.coerceIn(3, 16)
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putInt("ring_t", ringThick)?.apply()
+        sendRing()
+    }
+
+    fun setRingAlpha(a: Int) {
+        ringAlpha = a.coerceIn(0, 100)
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putInt("ring_a", ringAlpha)?.apply()
+        sendRing()
     }
 
     /** v4.8 清爽模式开关（"#w,1/0"） */
@@ -385,6 +528,8 @@ object MapFeeder {
         9 -> "寻宝罗盘"
         THEME_SAT -> "卫星图"
         THEME_DRAGON -> "龙珠雷达"
+        THEME_DAY -> "白昼通透"
+        THEME_NIGHT -> "夜色深邃"
         else -> "罪恶都市"
     }
 
@@ -400,6 +545,8 @@ object MapFeeder {
         9 -> "寻宝罗盘刻度与外圈方位"
         THEME_SAT -> "高德卫星照片，压成 16 色发给圆屏"
         THEME_DRAGON -> "绿色十字网格，无底图，仅导航路线；四星球标记终点"
+        THEME_DAY -> "高德默认配色的原图底图，路名、POI 都在；白天黑夜一个样"
+        THEME_NIGHT -> "同一张底图压暗偏冷 + 亮字，夜里不刺眼"
         else -> "暖沙色街区、青绿水面、粉紫路线，保持原有效果"
     }
 
@@ -476,6 +623,7 @@ object MapFeeder {
         // 传入的 bearing 已经过调用方决策（路线切线 > GPS 航迹 > 上次方向），这里直接采用。
         // 旧代码在这里又用本文件的两点航迹算一遍并覆盖，把路线切线冲掉了 ——
         // 结果圆屏 #p 的 hd 只能在 GPS 抖动的航迹和残留值之间跳。
+        // v8.3.41 方向逻辑回退到仓库版本（不再拦截「还没方向」的帧、不再做静止保持）
         val hdg = if (bearing.isFinite() && bearing >= 0f) bearing else (lastBearing ?: 0f)
         if (kmh >= 4) lastBearing = hdg
         lastFixLat = lat; lastFixLng = lng
@@ -825,6 +973,10 @@ object MapFeeder {
             BleLink.send("#D$screenDeg")                 // v6.3 任意角度（固件 v6.4）
             BleLink.send("#L$leadMs")                    // v7.2 预判提前量（固件 v6.7）
             BleLink.send(if (progress) "#M1" else "#M0")  // v8.0 路程进度条（固件 v7.3）
+            sendHud()                                    // v7.16 状态标签透明度/开关（固件 v7.16）
+            sendRing()                                   // v7.16 进度环粗细/透明度（固件 v7.16）
+            sendDisc()                                   // v7.22.3 两边圆标大小/透明度（固件 v7.22.2）
+            sendJunction()                               // v7.17 路口放大卡模式（固件 v7.17）
             nightSent = -1; applyNight()                 // v2.8 夜间配色
             haveConfirmedChunk = false
             confirmedRasterBytes = null

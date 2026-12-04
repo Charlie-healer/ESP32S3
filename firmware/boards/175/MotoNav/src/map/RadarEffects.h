@@ -27,7 +27,7 @@ static inline float ringAngle(float dx, float dy) {
 }
 
 // 外圈参数
-struct { uint16_t *fb; bool track; float prog; float ph; uint16_t pcol; bool over; float trip; } RP;   // v7.4 trip：行程环（-1 = 不画）
+struct { uint16_t *fb; bool track; float prog; float ph; uint16_t pcol; bool over; float trip; float bat; uint16_t batCol; } RP;   // v7.4 trip：行程环（-1 = 不画）；v7.20 bat：电量（-1 = 没电池）
 static inline float bandCov(float r, float rIn, float rOut) {
   float a = fminf(r - rIn + 0.5f, rOut - r + 0.5f);
   return a <= 0 ? 0 : (a >= 1 ? 1 : a);
@@ -41,6 +41,23 @@ uint16_t *rq2r = nullptr;                    // (q - RQ_MIN) >> 4 → 半径 × 
 int16_t ringInH[LCD_HEIGHT], ringOutH[LCD_HEIGHT];   // 每行：内圈半宽（以内跳过）、外圈半宽（以外清零）
 float ringUx = 0, ringUy = -1;               // 进度条末端方向
 float tripUx = 0, tripUy = -1;               // v7.4 行程环“走过 / 没走”交界方向
+// v7.20 左右半环各自的“填充终点方向”（单位向量）：左半从 6 点向上长，右半从 12 点向下长
+// v7.21 起点也单独存一份：上下各留 RING_HALF_GAP_DEG 的空隙，
+//   左半 角度 [180+gap, 180+gap+span×trip]，右半 角度 [gap, gap+span×bat]，span = 180-2gap
+float tripSx = 0, tripSy = 1;                // 左半起点（180°+gap）
+float tripEx = 0, tripEy = 1;                // 左半终点
+// v7.22.10 左半「剩余」段：贴着顶部缺口，从 12 点往下 span×(1-trip)。
+// 这样行程减少时是顶端往下缩（和右侧电量一致），不是底部往上退。
+float tripRsx = 0, tripRsy = 1;              // 剩余段起点（更靠下的那端）
+float tripRex = 0, tripRey = -1;             // 剩余段终点（顶部缺口下沿）
+float batSx = 0, batSy = -1;                 // 右半起点（gap）
+float batEx = 0, batEy = -1;                 // 右半终点
+// v7.21.1 底轨也跟着断开：整条环画成两段 —— 右段 [gap, 180-gap]、左段 [180+gap, 360-gap]。
+// 原来底轨是整圈，两半再怎么留空也被这条灰线连在一起，看着就是“一条连着的进度条”。
+float trSx = 0, trSy = -1, trEx = 0, trEy = 1;   // 底轨右段：起点 / 终点方向
+float tlSx = 0, tlSy = 1, tlEx = 0, tlEy = -1;   // 底轨左段：起点 / 终点方向
+// v7.22 缺口遮罩用的正切值（tan(顶部缺口半角) / tan(底部缺口半角)），drawRingLayer 里算一次
+float gapTopTan = 0.2126f, gapBotTan = 0.4877f;
 
 bool ringTablesInit() {
   if (rq2r) return true;
@@ -63,10 +80,21 @@ bool ringTablesInit() {
   return true;
 }
 
+// 环的粗细由 DeviceContext.h 的 ringThickPx 决定（手机 #RING 可调）：
+//   底轨   半宽 ringTrackH() = 弧宽 / 2
+//   行程环 半宽 ringTripH()  = 弧宽 / 4
+//   进度弧 半宽 = 弧宽 / 2（drawRingLayer 传进来的 thick / 2）
+// 三层都由同一个值推出来，改粗细不会露出不同心的毛边。
+
 // 一段圆环的覆盖率（0~64）：r64 = 半径×64；带宽 [a, b]
 static inline int bandCov64(int r64, int a, int b) {
   int c = min(r64 - (a * 64 - 32), (b * 64 + 32) - r64);
   return c <= 0 ? 0 : (c >= 64 ? 64 : c);
+}
+
+// 半透明叠加：a = 覆盖率 0~64，alpha = 0~256 的不透明度
+static inline uint16_t ringBlend(uint16_t c, uint16_t col, int a, int alpha) {
+  return blendF(c, col, (uint32_t)(a * alpha) >> 6);
 }
 
 #include "../../RingFastColors.h"
@@ -92,6 +120,71 @@ static inline __attribute__((always_inline)) void ringPixel(uint16_t *px, int ix
   long q = (long)ix * ix + iy2;
   int k = (int)((q - RQ_MIN) >> RQ_SH);
   int r64 = rq2r[k < 0 ? 0 : k];
+#if RING_OVERLAY
+  // 叠加模式（1.75C）：环只画自己那一窄条，其它像素原样留给地图，不再铺 211~240 的黑底。
+  // alpha：底轨 110、行程环 165、进度弧 215、超速圈 200（256 = 完全不透明）。
+  if (r64 <= (RING_R - 13) * 64 || r64 >= (RING_R + 13) * 64) return;
+  // v7.22 缺口遮罩：上下两个缺口里，所有层（底轨 / 行程 / 电量 / 倒计时 / 超速）一律不画。
+  // 之前只是让底轨和两条半环各自缩进，但倒计时弧有“prog 接近 1 就整圈全画”的分支，
+  // 一满格就把两个缺口重新填满 —— 屏幕上看到的就是一条闭合的、连着的环。
+  // 判定用正切：上半缺口 |θ|<gT ⟺ |ix| < (-iy)·tan(gT)，下半 |θ|<gB ⟺ |ix| < iy·tan(gB)。
+  if (iy < 0) { float lim = (-iy) * gapTopTan; if (ix > -lim && ix < lim) return; }
+  else if (iy > 0) { float lim = iy * gapBotTan; if (ix > -lim && ix < lim) return; }
+  uint16_t c = *px;
+  int a;
+  const int th = ringTrackH(), thTrip = ringTripH();
+  if (RP.track) {
+    a = bandCov64(r64, RING_R - th, RING_R + th);
+    if (a) {
+      // v7.21.1 底轨也断成两段（上下各一个缺口），否则灰线把左右两条进度条连成一条
+      bool seg = ix >= 0 ? ((iy * trSx - ix * trSy) >= 0 && (ix * trEy - iy * trEx) >= 0)
+                         : ((iy * tlSx - ix * tlSy) >= 0 && (ix * tlEy - iy * tlEx) >= 0);
+      if (seg) c = ringBlend(c, C_TRACK, a, ringAlphaOf(110));
+    }
+  }
+  // v7.20 环拆成左右两半（宣传图那种对称表盘）：
+  //   左半 = 导航行程，从 6 点往 12 点方向长（角度 180°→360°）；
+  //   右半 = 电量，从 12 点往 6 点方向长（角度 0°→180°）。
+  // 两段都是“从下往上/从上往下”各占一半，互不重叠；trip/bat 为 -1 时那半不画，只留底轨。
+  // v7.22.13 左半圈「剩余」段改成真正的从上往下缩：
+  //   剩余（绿）贴着底部缺口，长度 span×(1-trip) —— 也就是说绿段的**顶端**随行程往下退；
+  //   已走（灰）贴着顶部缺口，长度 span×trip，从 12 点往下铺。
+  //   之前是反的：绿贴在顶部、从下往上被吃掉，用户看到的就是「从下往上缩减」。
+  if (RP.trip >= 0 && ix < 0) {
+    a = bandCov64(r64, RING_R - thTrip, RING_R + thTrip);
+    if (a) {
+      bool leftSeg = (iy * tlSx - ix * tlSy) >= 0 && (ix * tlEy - iy * tlEx) >= 0;
+      if (leftSeg) {
+        // 已走：从分界角到顶部缺口下沿
+        bool doneSeg = RP.trip > 0.002f &&
+                       (iy * tripRsx - ix * tripRsy) >= 0 && (ix * tripRey - iy * tripRex) >= 0;
+        // 剩余：从底部缺口上沿到分界角
+        bool remSeg = RP.trip < 0.9999f &&
+                      (iy * tripSx - ix * tripSy) >= 0 && (ix * tripEy - iy * tripEx) >= 0;
+        if (doneSeg) c = ringBlend(c, TRIP_DONE_C, a, ringAlphaOf(190));
+        else if (remSeg) c = ringBlend(c, TRIP_LEFT_C, a, ringAlphaOf(190));
+      }
+    }
+  }
+  if (RP.bat > 0.002f) {
+    a = bandCov64(r64, RING_R - thTrip, RING_R + thTrip);
+    if (a && ix >= 0 && (iy * batSx - ix * batSy) >= 0 && (ix * batEy - iy * batEx) >= 0)
+      c = ringBlend(c, RP.batCol, a, ringAlphaOf(190));
+  }
+  if (RP.prog > 0.002f) {
+    int h = (int)RP.ph;
+    a = bandCov64(r64, RING_R - h, RING_R + h);
+    if (a && ix >= 0) {
+      // v7.22.13 倒计时弧只走右半圈（12 点 → 6 点）：以前 prog>0.5 会越到左半圈，
+      // 把行程进度条整条盖成黄色，用户看到的就是「一条黄色往上长的进度条」。
+      bool before = (ix * ringUy - iy * ringUx) >= 0;
+      bool in = RP.prog >= 0.9999f ? true : before;
+      if (in) c = ringBlend(c, RP.pcol, a, ringAlphaOf(215));
+    }
+  }
+  if (RP.over) { a = bandCov64(r64, 228, 233); if (a) c = ringBlend(c, C_RED, a, ringAlphaOf(200)); }
+  *px = c;
+#else
   if(ringFastColors && ringFastValid && r64>=RingFastColors::First && r64<=RingFastColors::Last) {
     bool right=ix>=0;int phase=0;
     if(RP.trip>=0) {
@@ -108,9 +201,10 @@ static inline __attribute__((always_inline)) void ringPixel(uint16_t *px, int ix
   uint16_t c = *px;
   int a = bandCov64(r64, 211, 240);
   if (a) c = a >= 64 ? C_BLACK : blendF(c, C_BLACK, a * 4);
-  if (RP.track) { a = bandCov64(r64, RING_R - 5, RING_R + 5); if (a) c = a >= 64 ? C_TRACK : blendF(c, C_TRACK, a * 4); }
+  if (RP.track) { int th = ringTrackH(); a = bandCov64(r64, RING_R - th, RING_R + th); if (a) c = a >= 64 ? C_TRACK : blendF(c, C_TRACK, a * 4); }
   if (RP.trip >= 0) {                                  // v7.4 行程环：走过的灰，没走的绿
-    a = bandCov64(r64, RING_R - TRIP_H, RING_R + TRIP_H);
+    int th = ringTripH();
+    a = bandCov64(r64, RING_R - th, RING_R + th);
     if (a) {
       bool right = ix >= 0;
       bool before = (ix * tripUy - iy * tripUx) >= 0;
@@ -132,6 +226,7 @@ static inline __attribute__((always_inline)) void ringPixel(uint16_t *px, int ix
   }
   if (RP.over) { a = bandCov64(r64, 228, 233); if (a) c = a >= 64 ? C_RED : blendF(c, C_RED, a * 4); }
   *px = c;
+#endif
 }
 
 void __attribute__((optimize("O3"))) ringRows(int y0, int y1, int step) {
@@ -152,13 +247,43 @@ void __attribute__((optimize("O3"))) ringRows(int y0, int y1, int step) {
 }
 
 // 画外圈：黑边 + 进度环底（track）+ 进度条（prog 0~1，粗 thick）+ 超速红圈
-void drawRingLayer(bool track, float prog, int thick, uint16_t pcol, bool over, float trip) {
+void drawRingLayer(bool track, float prog, int thick, uint16_t pcol, bool over, float trip, float bat) {
   RP.fb = gfx->getFramebuffer();
   if (!RP.fb) return;
   RP.track = track; RP.prog = prog > 1 ? 1 : prog; RP.ph = thick / 2.0f; RP.pcol = pcol; RP.over = over;
   RP.trip = trip; tripUx = sinf(trip * 2 * PI); tripUy = -cosf(trip * 2 * PI);
+  // 左半：trip 从 6 点(180°) 向 12 点(360°) 生长；右半：bat 从 12 点(0°) 向 6 点(180°) 生长。
+  // v7.21 两端各留缺口；v7.21.2 顶部 12°、底部 26°（底部缺口给环下的百分比腾位置）。
+  const float gT = RING_HALF_GAP_DEG * PI / 180.0f;
+  const float gB = RING_BOTTOM_GAP_DEG * PI / 180.0f;
+  const float span = PI - gT - gB;                     // 每个半环真正可用的角度（142°）
+  gapTopTan = tanf(gT); gapBotTan = tanf(gB);          // v7.22 缺口遮罩用
+  // 底轨两段（和两半弧共用同一组缺口边界，缺口才对得上）
+  float rgs = gT, rge = PI - gB, lgs = PI + gB, lge = 2.0f * PI - gT;
+  trSx = sinf(rgs); trSy = -cosf(rgs);
+  trEx = sinf(rge); trEy = -cosf(rge);
+  tlSx = sinf(lgs); tlSy = -cosf(lgs);
+  tlEx = sinf(lge); tlEy = -cosf(lge);
+  float ts = PI + gB;
+  tripSx = sinf(ts); tripSy = -cosf(ts);
+  float tf = trip > 0 ? (trip > 1 ? 1.0f : trip) : 0.0f;
+  // v7.22.13 绿段（剩余）贴底：长度 span×(1-trip)，顶端随行程下降；
+  // 分界角由 12 点往 6 点走，灰段（已走）从分界角铺到顶部缺口下沿。
+  float ta = ts + span * (1.0f - tf);
+  tripEx = sinf(ta); tripEy = -cosf(ta);
+  tripRsx = tripEx; tripRsy = tripEy;                 // 灰段起点 = 分界角
+  tripRex = -sinf(gT); tripRey = -cosf(gT);           // 灰段终点 = 2π−gT
+  RP.bat = bat;
+  RP.batCol = bat >= 0.5f ? 0x2689 : (bat >= 0.2f ? 0xFC80 : C_RED);   // 绿 / 橙 / 红
+  float bs = gT;
+  batSx = sinf(bs); batSy = -cosf(bs);
+  float bf = bat > 0 ? (bat > 1 ? 1.0f : bat) : 0.0f;
+  float ba = bs + span * bf;
+  batEx = sinf(ba); batEy = -cosf(ba);
   if (!ringTablesInit()) {                             // 内存不够：退回老办法
+#if !RING_OVERLAY
     fillRingBand(0, 1, 211, 240, C_BLACK);
+#endif
     if (trip >= 0) drawTripRing(trip);
     if (track) drawRingTrack();
     if (prog > 0.002f) drawRingProgress(prog, thick, pcol);
@@ -166,19 +291,30 @@ void drawRingLayer(bool track, float prog, int thick, uint16_t pcol, bool over, 
     return;
   }
   ringUx = sinf(RP.prog * 2 * PI); ringUy = -cosf(RP.prog * 2 * PI);
-  prepareRingFastColors();
+#if RING_OVERLAY
+  // v7.22.13 1.75C 的倒计时弧改成「右半圈满格」：prog=1 正好走完 12 点→6 点那 142°，
+  // 不再绕到左半圈去，左半圈固定留给行程进度条。
+  ringUx = sinf(RP.prog * PI); ringUy = -cosf(RP.prog * PI);
+#endif
+#if !RING_OVERLAY
+  // 预计算的颜色表是按出厂粗细做的，手机把环调粗/调细以后对不上，改走逐像素慢路径
+  if (ringThickPx == ringThickDefault) prepareRingFastColors();
+  else ringFastValid = false;
+#endif
   parallelRows(ringRows, 0, LCD_HEIGHT);
-  if (RP.prog > 0.002f) {                              // 进度条两头的圆头
-    float h = RP.ph, a = RP.prog * 2 * PI;
-    aaDisc(CX, CX - RING_R, h, pcol);
-    aaDisc(CX + RING_R * sinf(a), CX - RING_R * cosf(a), h, pcol);
+  if (RP.prog > 0.002f) {                              // 进度条末端的圆头
+    // v7.22 起点圆头不再画：它固定落在 12 点正上方，也就是顶部缺口正中，
+    // 缺口里冒出一个实心圆点，看着就是“环还连着”。末端落进缺口时同样跳过。
+    float h = RP.ph, a = RP.prog * (RING_OVERLAY ? PI : 2.0f * PI);
+    if (a > gT && a < (RING_OVERLAY ? PI : 2.0f * PI) - gB)
+      aaDisc(CX + RING_R * sinf(a), CX - RING_R * cosf(a), h, pcol);
   }
   if (trip >= 0) drawTripDot(trip);
 }
 
 // 边缘渐暗：半径 r0~r1 之间越往外越暗；暗度按 “半径平方” 查表（表放在芯片内部内存）
 uint8_t *vigKeep = nullptr;                // 下标 = 半径² - r0²，值 = 保留亮度（1~256 存成 0~255）
-int vigK0 = 0, vigK1 = 0;
+int vigK0 = 0, vigK1 = 0, vigCap = 0;
 struct { uint16_t *fb; float r0, r1; } VP;
 
 void __attribute__((optimize("O3"))) vignetteRows(int y0, int y1, int step) {
@@ -213,7 +349,13 @@ void drawVignette(float r0, float r1, int maxDark) {
   if (!VP.fb) return;
   if (!vigKeep || vigK0 != (int)(r0 * r0) || vigK1 != (int)(r1 * r1) + 1) {
     vigK0 = (int)(r0 * r0); vigK1 = (int)(r1 * r1) + 1;
-    if (!vigKeep) vigKeep = (uint8_t *)heap_caps_malloc(vigK1 - vigK0 + 64, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    // 表按最外圈那次的半径平方差分配；换更大的范围时要重新分配，否则会越界写。
+    int need = vigK1 - vigK0 + 64;
+    if (vigCap < need) {
+      if (vigKeep) { free(vigKeep); vigKeep = nullptr; vigCap = 0; }
+      vigKeep = (uint8_t *)heap_caps_malloc(need, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      vigCap = vigKeep ? need : 0;
+    }
     if (!vigKeep) { radarVignette(r0, r1, maxDark); return; }
     for (int k = 0; k < vigK1 - vigK0; k++) {
       float r = sqrtf((float)(k + vigK0) + 0.5f);
@@ -226,6 +368,53 @@ void drawVignette(float r0, float r1, int maxDark) {
   }
   VP.r0 = r0; VP.r1 = r1;
   parallelRows(vignetteRows, (int)(CX - r1) - 1, (int)(CX + r1) + 2);
+}
+
+// v7.19 顶部渐变遮罩（宣传图「深色渐变顶遮罩」）：越靠上越暗，y >= SCRIM_Y_END 完全不压。
+// 目的和车速暗底一样 —— 白色距离字/转向箭头压在任何底图上都能看清，但比整块暗底自然。
+#ifndef SCRIM_Y_END
+#define SCRIM_Y_END 126        // 渐变到这一行结束（路口卡 132 之上）
+#endif
+#ifndef SCRIM_MAX_DARK
+#define SCRIM_MAX_DARK 150     // 最顶端压掉的亮度（0~255）
+#endif
+// v7.19.2 4×4 有序抖动表：逐行整数 keep 在 RGB565 上每 3~5 行才跳一级（蓝通道步进 8、
+// 绿通道步进 4），于是整片渐变出现一条条横纹。
+// v8.4 抖动方式改掉：原来是把 keep 本身按行偏 ±8，等于**整行亮度**整体上下跳，
+// 4 行一个循环。深色卫星底图上（R/B 只有 5 位、G 6 位）同一行里三个通道进位不一致，
+// 于是每一道横纹都偏一种颜色 —— 看起来就是「彩色横条」，直路没有路口卡挡住时最明显。
+// 现在 keep 只跟 y 连续变化，抖动加到乘完的乘积上（0~240 的舍入偏置，逐像素不同），
+// 只影响该像素往哪边舍入，不改变整行亮度，亮度连续、色相不变。
+static const uint8_t kScrimBayer[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+void drawTopScrim() {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  const int yEnd = min(SCRIM_Y_END, LCD_HEIGHT);
+  for (int y = 0; y < yEnd; y++) {
+    float k = 1.0f - (float)y / (float)yEnd;
+    int dark = (int)(SCRIM_MAX_DARK * k * k);
+    if (dark <= 2) break;
+    int keep = 255 - dark;
+    float dyp = y + 0.5f - CX;
+    float h2 = (float)CX * CX - dyp * dyp;             // 圆内那一段才画
+    if (h2 <= 0) continue;
+    int half = (int)sqrtf(h2);
+    int xa = max(0, (int)CX - half), xb = min(LCD_WIDTH - 1, (int)CX + half);
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    const uint8_t *brow = kScrimBayer + (y & 3) * 4;
+    for (int x = xa; x <= xb; x++) {
+      // 抖动表按行错位，避免竖着也排成固定花纹
+      uint32_t dth = (uint32_t)brow[(x + (y >> 2)) & 3] * 16u;   // 0~240
+      uint32_t p = row[x];
+      // 三个通道必须各算各的：以前用 (p & 0xF81F) * keep 把 R 和 B 打包在一个字里，
+      // R 的乘积右移后会溢出到 bit 3~4（属于 B 的 5 位字段），B 就跟着跳 16~20 级 ——
+      // 一行一个抖动值，于是深色卫星底上出现一道道带颜色的横条。
+      uint32_t r = ((p >> 11) & 0x1F) * (uint32_t)keep + dth;
+      uint32_t g = ((p >> 5) & 0x3F) * (uint32_t)keep + dth;
+      uint32_t b = (p & 0x1F) * (uint32_t)keep + dth;
+      row[x] = (uint16_t)((((r >> 8) & 0x1F) << 11) | (((g >> 8) & 0x3F) << 5) | ((b >> 8) & 0x1F));
+    }
+  }
 }
 
 // ================= v6.1 风格特效 =================
